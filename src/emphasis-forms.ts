@@ -9,29 +9,32 @@ import { pushAll } from './arrays';
 import { findMatchingClose } from './critic-markup';
 import { inlineReading, visitInline } from './inline-reading';
 import { HTML_FORMAT_TAG_RE } from './md-to-docx-parse';
+import type { Token } from './markdown';
 import { charactersOf, delimitersIn } from './written-characters';
 
 /** The emphasis the paper has in another form, each by its number and what
  *  it starts with, from the outermost: *, _, **, __, ~~, a tag, a link's [,
- *  a highlight's == or {==, or a change's {++ or {--. One in emphasis of its own kind, as **b** in **a **b** c**, which Word
- *  doesn't have, is by the characters of the text it's from and up to. */
+ *  a highlight's == or {==, a change's {++ or {--, {>> for a comment's {==
+ *  or {# for its {#1}. One in emphasis of its own kind, as **b** in
+ *  **a **b** c**, which Word doesn't have, is by the characters of the text
+ *  it's from and up to. */
 export type EmphasisForms = Array<[number, string[]] | [from: number, forms: [string], to: number]>;
 
 /** The forms of most of the paper's emphasis, where that's not * */
 export interface UsualEmphasis { italic?: '_'; bold?: '__' }
 
-type Kind = 'change' | 'link' | 'italic' | 'bold' | 'strikethrough' | 'underline' | 'highlight' | 'sup' | 'sub';
+type Kind = 'range' | 'comment' | 'change' | 'link' | 'italic' | 'bold' | 'strikethrough' | 'underline' | 'highlight' | 'sup' | 'sub';
 
 const TAGS: Record<string, Kind> = { b: 'bold', strong: 'bold', i: 'italic', em: 'italic', s: 'strikethrough', del: 'strikethrough', strike: 'strikethrough', u: 'underline', sup: 'sup', sub: 'sub' };
 const TYPES: Record<string, Kind> = { em: 'italic', strong: 'bold', s: 'strikethrough', link: 'link', highlight: 'highlight' };
 // From the outermost, as import writes them around one text
-const ORDER: Kind[] = ['change', 'link', 'italic', 'bold', 'strikethrough', 'underline', 'highlight', 'sup', 'sub'];
+const ORDER: Kind[] = ['range', 'comment', 'change', 'link', 'italic', 'bold', 'strikethrough', 'underline', 'highlight', 'sup', 'sub'];
 // Those that are more than how text is written, so each has what import has
 // for it, as a link's address
-const OWN = new Set<Kind>(['change', 'link', 'highlight', 'underline', 'sup', 'sub']);
-const FORM = /^(?:\*\*?|__?|~~|\[|\{?==|\{\+\+|\{--|<(?:b|strong|i|em|s|del|strike|u|sup|sub)>)$/i;
+const OWN = new Set<Kind>(['range', 'comment', 'change', 'link', 'highlight', 'underline', 'sup', 'sub']);
+const FORM = /^(?:\*\*?|__?|~~|\[|\{?==|\{\+\+|\{--|\{>>|\{#|<(?:b|strong|i|em|s|del|strike|u|sup|sub)>)$/i;
 
-const kindOf = (form: string): Kind => form === '[' ? 'link' : form.endsWith('==') ? 'highlight' : form[0] === '{' ? 'change' : form === '~~' ? 'strikethrough' : form[0] === '<' ? TAGS[form.slice(1, -1).toLowerCase()] : form.length === 2 ? 'bold' : 'italic';
+const kindOf = (form: string): Kind => form === '[' ? 'link' : form === '{>>' ? 'comment' : form === '{#' ? 'range' : form.endsWith('==') ? 'highlight' : form[0] === '{' ? 'change' : form === '~~' ? 'strikethrough' : form[0] === '<' ? TAGS[form.slice(1, -1).toLowerCase()] : form.length === 2 ? 'bold' : 'italic';
 
 /** Emphasis around the same text: what each starts with, from the
  *  outermost, and all of its opener and its closer, and where all their
@@ -57,9 +60,27 @@ function groupsOf(markdown: string, again: Span[] = []): Group[] {
     while (k >= 0 && open[k].kind !== kind) k--;
     if (k !== -1) open.splice(k, 1)[0].span.closer = closer;
   };
+  // The comments' ranges that are open, by ID
+  const ranges = new Map<string, Span>();
+  let lastRange: { span: Span; id: string } | undefined;
   visitInline(markdown, (token, at) => {
+    const { commentId = '' } = token as Token & { commentId?: string };
+    if (token.type === 'comment_range_start') ranges.set(commentId, { form: '{#', opener: at });
+    if (token.type === 'comment_range_end') {
+      const range = ranges.get(commentId);
+      if (range) {
+        lastRange = { span: { ...range, closer: at }, id: commentId };
+        spans.push(lastRange.span);
+      }
+      ranges.delete(commentId);
+    }
+    // Its text goes with it
+    if (token.type === 'comment_body_with_id' && lastRange?.id === commentId && lastRange.span.closer![1] === at[0]) lastRange.span.closer = [lastRange.span.closer![0], at[1]];
     if (token.type === 'critic_markup') {
       const form = markdown.slice(at[0], at[0] + 3), header = CHANGE_HEADER_AT;
+      // One of these has emphasis on each side, or is in it (see
+      // substitution-forms.ts)
+      if (form === '{~~') return;
       header.lastIndex = at[0] + 3;
       // A comment on a highlight goes with it
       let end = at[1];
@@ -72,7 +93,7 @@ function groupsOf(markdown: string, again: Span[] = []): Group[] {
         if (close === -1) break;
         end = close + 3;
       }
-      spans.push({ form, opener: [at[0], header.test(markdown) ? header.lastIndex : at[0] + 3], closer: [at[1] - 3, end] });
+      spans.push({ form: form === '{==' && end > at[1] ? '{>>' : form, opener: [at[0], header.test(markdown) ? header.lastIndex : at[0] + 3], closer: [at[1] - 3, end] });
       return;
     }
     const kind = TYPES[token.type.replace(/_(?:open|close)$/, '')];
@@ -101,7 +122,7 @@ function groupsOf(markdown: string, again: Span[] = []): Group[] {
       last.closer = [closer[0], last.closer[1]];
     } else groups.push(last = { forms: [form], edges: [edges], opener, closer });
   }
-  return groups;
+  return groups.filter(({ forms }) => forms.some(form => form !== '{>>' && form !== '{#'));
 }
 
 // A change's credit after it, and after its opener, until all the Markdown

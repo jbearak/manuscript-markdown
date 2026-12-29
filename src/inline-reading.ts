@@ -1,6 +1,7 @@
 // What export reads a paragraph's Markdown as, to compare two ways to write
 // it. It holds what the paper says, not how it's written: \* reads as * does
 // where that starts no emphasis, and {++a++}{++b++} as {++ab++}.
+import { VALID_COLOR_IDS } from './highlight-colors';
 import type { Token } from './markdown';
 import { citationTextParser, HTML_FORMAT_OPENER_RE, HTML_FORMAT_TAG_RE } from './md-to-docx-parse';
 import { PAGE_BREAK } from './inline-syntax';
@@ -75,6 +76,9 @@ export function formatTags(): (html: string) => boolean {
 
 type Reading = { type: string; content: unknown; [field: string]: unknown };
 
+/** A highlight's color, or none where it's as one without, as with a color there is none of */
+const shownColor = (color: string | undefined): string => color !== undefined && color !== 'yellow' && VALID_COLOR_IDS.includes(color) ? color : '';
+
 /** What export reads inline Markdown as, as text to compare with another's,
  *  and whether some of its text is code or math, delimiters and all */
 export function inlineReading(markdown: string): { read: string; isVerbatim: (text: string) => boolean } {
@@ -93,7 +97,7 @@ export function inlineReading(markdown: string): { read: string; isVerbatim: (te
     let link = linked;
     const push = (next: Reading) => {
       // What's around a change, or a comment on a highlight, is around its text
-      next.around = /^critic_/.test(String(next.criticType)) ? '' : [...new Set(around)].sort().join() + (link === undefined ? '' : ' ' + link);
+      next.around = /^critic_/.test(String(next.criticType)) || next.type.startsWith('comment_') ? '' : [...new Set(around)].sort().join() + (link === undefined ? '' : ' ' + link);
       const last = read[read.length - 1];
       const alike = last && last.type === next.type && last.criticType === next.criticType && last.author === next.author && last.date === next.date && last.around === next.around;
       if (alike && next.type === 'text') last.content = String(last.content) + String(next.content);
@@ -115,7 +119,7 @@ export function inlineReading(markdown: string): { read: string; isVerbatim: (te
         continue;
       }
       if (type === 'highlight_open' || type === 'highlight_close') {
-        if (type === 'highlight_open') around.push('mark' + ((token as Token & { color?: string }).color ?? ''));
+        if (type === 'highlight_open') around.push('mark' + shownColor((token as Token & { color?: string }).color));
         else leave(around.filter(name => name.startsWith('mark')).pop() ?? '');
         continue;
       }
@@ -185,6 +189,7 @@ export function visitInline(markdown: string, visit: (token: Token, at: [number,
       const { criticType, oldText = '', newText = '' } = token as Token & { criticType?: string; oldText?: string; newText?: string };
       const start = base + token.at[0];
       if (criticType === 'critic_sub') {
+        if (token.type === 'critic_markup') visit(token, [start - 3, base + token.at[1] + 3]);
         read(oldText, start);
         read(newText, start + oldText.length + 2);
       // A substitution with one side is a change of that side

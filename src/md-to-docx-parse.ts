@@ -71,6 +71,7 @@ export interface MdToken {
   listContinuation?: ListContinuation; // parent list context for continuation paragraphs/blocks
   sourceRange?: [number, number]; // lines [start, end) of the text parseMd parses that the token came from
   splitPart?: true;         // one of the blocks parseMd split a block of the Markdown into, which share its lines (see criticBlockSegment)
+  fromCode?: true;                 // of a quote's paragraph: a code block in it, whose text it has (see QUOTE_BLOCK_WARNINGS)
   droppedRange?: [number, number]; // lines of the blocks next to it its quote dropped (see blockquote_open)
   itemLine?: number;       // for list items: the line of its marker, where its text starts on another
   underlined?: true;       // for headings, and text of one in a list item or quote: over an underline, which its range has
@@ -199,6 +200,8 @@ export interface MdRun {
   commentId?: string;       // for comment_range_start/end/body_with_id
   innerRangeMarker?: true;  // for comment_range_start/end: inside the one range Word gets for its ID's ranges (see prescanCommentIds)
   spacesDropped?: [before: string, after: string]; // for such a one: the spaces beside it Word doesn't get either (see withoutUnwrittenMarkerSpaces)
+  inPlace?: [before: string, after: string]; // comment_body_with_id: that it isn't where import writes one, on a line of its own after its paragraph's text, with what beside it Word doesn't get (see withoutCommentBodyLines)
+  source?: string; // comment_body_with_id: it as the source has it
   unwrittenRangeMarker?: true; // for comment_range_start/end: of no range Word gets, as one of an ID with no body, which writes nothing (see prescanCommentIds)
   reservedCommentId?: number; // for critic_highlight: its comment's ID, if prescanCommentIds gave it one
   footnoteLabel?: string;   // for footnote_ref: the [^label] label
@@ -407,6 +410,7 @@ interface ManuscriptToken extends Token {
   author?: string;
   date?: string;
   commentText?: string;
+  source?: string;
   resolved?: true;
   inEquation?: true;
   replies?: Array<{ author?: string; date?: string; text: string }>;
@@ -506,7 +510,9 @@ function commentRangeRule(state: StateInline, silent: boolean): boolean {
       const rawContent = restoreCriticLineBreaks(state.src.slice(span.contentStart, span.contentEnd));
       const token = pushManuscriptToken(state, 'comment_body_with_id', '', 0);
       token.commentId = span.id;
+      token.at = [state.pos, span.end];
       token.resolved = span.resolved;
+      token.source = restoreCriticLineBreaks(state.src.slice(state.pos, span.end));
       // Check for nested replies
       const { parentText, replies, gaps } = extractReplies(rawContent);
       const parsed = parseCommentContent(parentText);
@@ -523,6 +529,7 @@ function commentRangeRule(state: StateInline, silent: boolean): boolean {
       // ID with no body does, and gets a warning
       const token = pushManuscriptToken(state, span.kind === 'range_start' ? 'comment_range_start' : 'comment_range_end', '', 0);
       token.commentId = span.id;
+      token.at = [state.pos, span.end];
     }
   }
   state.pos = span.end;
@@ -3517,7 +3524,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
               // item's paragraph from the quote's own.
               itemCustomStyle: undefined,
               trailingBlankLine: undefined,
-              ...(t.type === 'code_block' ? { runs: t.runs.flatMap(codeBlockLines) } : {}),
+              ...(t.type === 'code_block' ? { runs: t.runs.flatMap(codeBlockLines), fromCode: true as const } : {}),
             };
           quoted.push(kept);
         }
@@ -4215,6 +4222,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           commentText: token.commentText,
           replies: token.replies,
           replyGaps: token.replyGaps,
+          source: token.source,
           ...(token.resolved ? { resolved: true } : {}),
         });
         break;
@@ -4809,8 +4817,11 @@ export function parseMarkdownImageDimension(attrs: string, attrName: 'width' | '
  * highlight's text, as in {++x\n{#1>>c<<}++}, is read in its place, both
  * sides of a substitution in turn, and a line can start in one revision and
  * end in the next.
+ * Each body that isn't where import writes it, on a line of its own after
+ * the text, as in {#1}a{/1}{#1>>c<<} b, or is in a table's cell, has what
+ * goes beside it (see inPlace).
  */
-export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
+export function withoutCommentBodyLines(source: MdRun[], inCell = false): MdRun[] {
   type Side = 'innerRuns' | 'oldRuns' | 'newRuns';
   const sidesOf = (run: MdRun): Side[] =>
     run.type === 'critic_add' || run.type === 'critic_del' || run.type === 'critic_sub' || run.type === 'critic_highlight'
@@ -4859,7 +4870,8 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
       lines[lines.length - 1].push(run);
     }
   }
-  const blank = (run: MdRun) => run.type === 'text' && !run.text.trim() && !shows(run);
+  // But not a non-breaking space, which is the author's text
+  const blank = (run: MdRun) => run.type === 'text' && !/[^ \t\n]/.test(run.text) && !shows(run);
   // Range markers take no room, so they stay where they are
   const marker = (run: MdRun) => run.type === 'comment_range_start' || run.type === 'comment_range_end';
   const edge = (run: MdRun) => run.type === 'comment_body_with_id' || blank(run) || marker(run);
@@ -4871,6 +4883,18 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
     while (tail > head && edge(line[tail - 1])) tail--;
     return { head, tail };
   };
+  // What goes on each side of each body
+  const beside = new Map<MdRun, [before: string, after: string]>();
+  const noteBeside = (runs: MdRun[], before: string, after: string) => {
+    let gap = before, last: MdRun | undefined;
+    for (const run of runs) {
+      if (run.type === 'comment_body_with_id') {
+        beside.set(last = run, [gap, '']);
+        gap = '';
+      } else if (!marker(run)) gap += run.text;
+    }
+    beside.set(last!, [beside.get(last!)![0], gap + after]);
+  };
   const trimmed = lines.map(line => {
     const { head, tail } = edgeBodies(line);
     const hasBody = (from: number, to: number) => line.slice(from, to).some(run => run.type === 'comment_body_with_id');
@@ -4881,8 +4905,10 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
     const middle = line.slice(atHead ? head : 0, atTail ? tail : line.length);
     // The text beside the bodies loses its space toward them
     const last = middle.length - 1;
-    if (atHead && middle[0]?.type === 'text' && !shows(middle[0])) middle[0] = { ...middle[0], text: middle[0].text.trimStart() };
-    if (atTail && middle[last]?.type === 'text' && !shows(middle[last])) middle[last] = { ...middle[last], text: middle[last].text.trimEnd() };
+    if (atHead) noteBeside(line.slice(0, head), '', middle[0]?.type === 'text' && !shows(middle[0]) ? /^[ \t\n]*/.exec(middle[0].text)![0] : '');
+    if (atTail) noteBeside(line.slice(tail), middle[last]?.type === 'text' && !shows(middle[last]) ? /[ \t\n]*$/.exec(middle[last].text)![0] : '', '');
+    if (atHead && middle[0]?.type === 'text' && !shows(middle[0])) middle[0] = { ...middle[0], text: middle[0].text.replace(/^[ \t\n]+/, '') };
+    if (atTail && middle[last]?.type === 'text' && !shows(middle[last])) middle[last] = { ...middle[last], text: middle[last].text.replace(/[ \t\n]+$/, '') };
     const bodies = (start: number, end: number) => line.slice(start, end).filter(run => run.type === 'comment_body_with_id' || marker(run));
     return [...(atHead ? bodies(0, head) : []), ...middle, ...(atTail ? bodies(tail, line.length) : [])];
   });
@@ -4915,6 +4941,19 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
       if (first > 0 && breaks.slice(first, last + 1).some((_, i) => written(first + i))) drop(first - 1);
     } else if (first > 0) drop(first - 1);
     first = last + 1;
+  }
+  const bodiesOf = (line: MdRun[] = []) => line.filter(run => run.type === 'comment_body_with_id');
+  for (const k of dropped) {
+    const above = bodyLine(trimmed[k]) ? bodiesOf(trimmed[k]).at(-1) : undefined, body = above ?? bodiesOf(trimmed[k + 1])[0];
+    const [before, after] = beside.get(body) ?? ['', ''];
+    beside.set(body, above ? [before, after + '\n'] : ['\n' + before, after]);
+  }
+  // Where import writes them: the last lines, each with a body alone
+  let textEnd = trimmed.length;
+  const alone = (line: MdRun[]) => bodyLine(line) && bodiesOf(line).length === 1 && !line.some(run => opens.has(run) || closes.has(run)) && beside.get(bodiesOf(line)[0])?.every(gap => !/[ \t]/.test(gap));
+  if (!inCell) while (textEnd > 0 && alone(trimmed[textEnd - 1])) textEnd--;
+  if (textEnd > 0) for (let k = 0; k < textEnd; k++) {
+    trimmed[k] = trimmed[k].map(run => run.type === 'comment_body_with_id' ? { ...run, inPlace: beside.get(run) ?? ['', ''] } : run);
   }
   const kept: MdRun[] = [];
   trimmed.forEach((line, k) => {

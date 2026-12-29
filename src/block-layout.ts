@@ -15,7 +15,7 @@ import { pushAll } from './arrays';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
 import { findMatchingClose } from './critic-markup';
-import { compareNoteLabels, holdsOnlyCommentBodies, type LinkDefinitionLines, type MdRun, type MdTableRow, type MdToken } from './md-to-docx-parse';
+import { compareNoteLabels, holdsOnlyCommentBodies, type LinkDefinitionLines, type MdRun, type MdTableRow, type MdToken, withoutCommentBodyLines } from './md-to-docx-parse';
 import { breaksAsWritten, breakWriter, isBreaks } from './break-forms';
 import { codeForms, type CodeForms, codeWriter, isCodeForms } from './code-forms';
 import { adjoins, type BlockKind, breaksParagraph, codeBlockMarkdown, inlineCodeMarkdown, interruptsParagraph } from './converter';
@@ -29,7 +29,8 @@ import { notDefinition, withReferencesByText } from './link-forms';
 import { normalizeReference } from './markdown/text';
 import { type FileForm, isFileForm } from './newlines';
 import { cellHtmlOf, isPlainCell, type HtmlLayout, htmlLayoutOf, isHtmlLayout } from './html-table-layout';
-import { bracedHighlights, highlightWriter, isBracedHighlights } from './highlight-forms';
+import { bracedHighlights, type HighlightForm, highlightWriter, isBracedHighlights } from './highlight-forms';
+import { emphasizedSubstitutions, isEmphasizedSubstitutions, substitutionWriter } from './substitution-forms';
 import { characterWriter, isWrittenCharacters, writtenCharacters, type WrittenCharacters } from './written-characters';
 
 /** How a block is laid out, where that isn't how import would */
@@ -53,7 +54,8 @@ export interface BlockLayout {
    *  lines before the first, and how many are */
   hoisted?: [lines: string, comments: number];
   /** An alert's marker as it's written, with what its line has before it and
-   *  up to its text */
+   *  up to its text, or nothing for a paragraph the alert goes on in after a
+   *  quote in it */
   alert?: string;
   /** The lines after it up to the end of the last block in its list item or
    *  quote that Word doesn't show, as code in a list item, which only the
@@ -123,7 +125,9 @@ export interface BlockLayout {
   breaks?: string[];
   /** Which of its highlights with no comment are in braces, or name the color
    *  they have without one (see highlight-forms.ts) */
-  highlights?: number[];
+  highlights?: HighlightForm[];
+  /** Which of its substitutions are in emphasis (see substitution-forms.ts) */
+  substitutions?: Array<[number, string]>;
   /** A table's caption's, which is a paragraph after it */
   caption?: BlockLayout;
 }
@@ -140,7 +144,7 @@ export function fencedCode(code: readonly string[], language: string, { open, cl
   let blanks = 0;
   const lines = empty && code.join('') === '' && code.length === 1 ? [] : code.map(line => line ? indent + line : typeof blank === 'string' ? blank : blank[blanks++] ?? '');
   if (open === null) {
-    return language || !code[0]?.trim() || !code[code.length - 1].trim() || !/^(?: {4}|\t)/.test(indent) ? undefined : lines.join('\n');
+    return language || !code[0]?.trim() || !code[code.length - 1].trim() || !/^(?:(?:[ \t]*>)+ ?)?(?: {4}|\t)/.test(indent) ? undefined : lines.join('\n');
   }
   const [, ticks] = /^[ \t>]*(`{3,}|~{3,})/.exec(open) ?? [];
   if (!ticks || ticks[0] === '`' && language.includes('`') || language.startsWith(ticks[0]) && open.endsWith(ticks)) return undefined;
@@ -418,14 +422,14 @@ const isPad = (pad: unknown): pad is CellPad => Array.isArray(pad) && pad.length
 const isTail = (tail: unknown): tail is string => typeof tail === 'string' && /^[ \t]+$/.test(tail);
 
 /** Whether a block's layout, from a document, is one */
-function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
+function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
   if (![undefined, true, false].includes(loose)) return false;
   if (opensAbove !== undefined && !(typeof opensAbove === 'string' && !/[^ \t]/.test(opensAbove)) || closesBelow !== undefined && closesBelow !== true) return false;
   if (seam !== undefined && !matches(seam, SEAM) || label !== undefined && !(typeof label === 'string' && !/[^ \t]/.test(label))) return false;
   if (goesOn !== undefined && !(Number.isInteger(goesOn) && goesOn > 0 && goesOn < 100)) return false;
   if (hoisted !== undefined && !(Array.isArray(hoisted) && typeof hoisted[0] === 'string' && Number.isInteger(hoisted[1]) && hoisted[0].endsWith('\n') && hoisted[0].split('\n').every(line => !line.trim() || TABLE_DIRECTIVE.test(line)))) return false;
-  if (alert !== undefined && !matches(alert, ALERT_LINE)) return false;
-  if (breaks !== undefined && !isBreaks(breaks) || highlights !== undefined && !isBracedHighlights(highlights)) return false;
+  if (alert !== undefined && alert !== '' && !matches(alert, ALERT_LINE)) return false;
+  if (breaks !== undefined && !isBreaks(breaks) || highlights !== undefined && !isBracedHighlights(highlights) || substitutions !== undefined && !isEmphasizedSubstitutions(substitutions)) return false;
   if (html !== undefined && !isHtmlLayout(html)) return false;
   if (below !== undefined && typeof below !== 'string' || open !== undefined && open !== true || inline !== undefined && inline !== true) return false;
   if (under !== undefined && !matches(under, /^[a-z]+$/)) return false;
@@ -508,8 +512,9 @@ function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: t
       // A | right after a backslash is the cell's
       return pad(before) + text + (pad(after) || (text.endsWith('\\') ? ' ' : ''));
     }).join('|') + (past === undefined ? '' : '|' + past) + (bare & NO_END ? '' : '|') + tail;
-    // Nor can a row under the rule that has none start as a block, as > 0 does
-    return indent + (bare & NO_START && !(r > 0 && endsTable(line)) ? '' : '|') + line;
+    // Nor can a row that has none start as a block, as > 0 does. The first
+    // can as any but a quote
+    return indent + (bare & NO_START && !(r > 0 ? endsTable(line) : line[0] === '>') ? '' : '|') + line;
   });
   return [lines[0], ruleIndent + rule + ruleTail, ...lines.slice(1)];
 }
@@ -568,9 +573,11 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
 
 /** Writes a block's text, in turn, with its characters, emphasis and code as
  *  the paper has them */
-export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
-  const characters = characterWriter(layout?.characters, startsBlock, true), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights);
-  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(code(withoutLinksByText(markdown)))), ends)));
+export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
+  // A table's rule the paper has in an item's or a quote's text, on a line
+  // outside it, is text there
+  const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions);
+  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(code(withoutLinksByText(markdown))))), ends)));
 }
 
 /** `write` for a paragraph's text, which starts with what it's first given */
@@ -754,6 +761,12 @@ function commentPlaces(text: string, each?: (id: string, source: string) => void
     from = end;
   }
   return out + text.slice(from);
+}
+
+/** The order import writes the text of the comments that end in a paragraph in */
+export function byCommentId(a: string, b: string): number {
+  const first = parseInt(a, 10), second = parseInt(b, 10);
+  return !isNaN(first) && !isNaN(second) ? first - second : a.localeCompare(b);
 }
 
 /** The comments whose text goes on `line` of a gap */
@@ -952,15 +965,18 @@ export function fencesMeanAlike(a: readonly FenceEvent[], b: readonly FenceEvent
 const SECTION_DIRECTIVE = /^<!--\s*(\/?)(landscape|portrait|style)\b/i;
 const TABLE_DIRECTIVE = /^[ \t]*<!--\s*table-[a-z-]+:[^\n]*-->[ \t]*$/;
 
-/** A table's directives as import writes them, but for how they're spaced, as
- *  2, 1 or [2, 1] is 2 1 */
-const directivesOf = (text: string): string => text.split('\n').filter(line => line.trim())
-  .map(line => (/<!--\s*table-col-widths:/.test(line) ? line.replace(/[[\],]+/g, ' ') : line).replace(/^(\s*<!--[^:]*:)\s*/, '$1 ').replace(/(\d)\.0+(?!\d)/g, '$1').trim().replace(/\s+/g, ' ')).join('\n');
+/** A table's directives as import writes them, each on a line, with its
+ *  numbers as it writes them, as 2, 1 or [2.0, 1] is 2 1 */
+const directivesOf = (text: string): string[] => text.split('\n').filter(line => line.trim()).map(line => {
+  const [, name, value] = /<!--\s*([a-z-]+):?([^]*?)\s*-->/i.exec(line) ?? ['', '', line];
+  const own = name.toLowerCase() === 'table-col-widths' ? value.replace(/[[\],]+/g, ' ') : value;
+  return '<!-- ' + name + ': ' + own.replace(/(?<![\w.])(?:\d+\.\d*|\.\d+)(?![\w.])/g, number => String(Number(number))).trim().replace(/\s+/g, ' ') + ' -->';
+});
 
 /** The table directives import wrote, laid out as the paper's, `written`,
  *  where they're the same, each with the line end after it */
 export const layOutDirectives = (directives: string, written: string | undefined): string =>
-  written !== undefined && directives && directivesOf(written) === directivesOf(directives) ? written : directives;
+  written !== undefined && directives && directivesOf(written).sort().join() === directivesOf(directives).sort().join() ? written : directives;
 
 /** What is between the text of each of a paragraph's lines, from `start` up
  *  to `end`, and the next, whose text comes after `prefix`: each line end, a
@@ -1070,8 +1086,8 @@ function noteBareLatex(runs: MdRun[], source: string): void {
 
 /** How a paragraph's or a table's texts are written */
 function formsOf(texts: readonly string[]): BlockLayout {
-  const characters = writtenCharacters(texts), code = codeForms(texts, inlineCodeMarkdown), highlights = bracedHighlights(texts);
-  return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {} };
+  const characters = writtenCharacters(texts), code = codeForms(texts, inlineCodeMarkdown), highlights = bracedHighlights(texts), substitutions = emphasizedSubstitutions(texts);
+  return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {}, ...substitutions ? { substitutions } : {} };
 }
 
 /** Lines before a quote that are its own, of > alone, before its text */
@@ -1181,6 +1197,11 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
   /** Notes those before line `to`, what export leaves out of a quote, and
    *  the quote's lines with no text after its last, as below the block
    *  before them */
+  const addBelow = (block: { token: MdToken; end: number }, to: number) => {
+    block.token.layout = { ...block.token.layout, below: (block.token.layout?.below ?? '') + lines.slice(block.end, to).map(line => '\n' + line).join('') };
+    hold(block.end, to);
+    block.end = to;
+  };
   const noteBelow = (to: number): void => {
     if (!before) return;
     let end = before.end;
@@ -1196,14 +1217,22 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       else if (lines[line].trim() && (hidden.has(line) || /^[ \t]*>[ \t>]*[^ \t>]/.test(lines[line]))) end = line + 1;
     }
     if (end === before.end) return;
-    before.token.layout = { ...before.token.layout, below: lines.slice(before.end, end).map(line => '\n' + line).join('') };
-    hold(before.end, end);
-    before.end = end;
+    addBelow(before, end);
   };
   let began = false;
   // The blocks of the last change that goes over more than one
-  let parts: Array<[token: MdToken, part: ChangePart]> = [];
-  let lead: { token: MdToken; texts: string[]; joins: string[]; usual: boolean } | undefined;
+  let parts = new Map<MdToken, ChangePart>();
+  let lead: { token: MdToken; texts: string[]; joins: string[]; usual: boolean; after?: string; isJoined?: true } | undefined;
+  /** Notes how the text of one the parts after it are in the text of is
+   *  written, once for all, as each time would take time in their square */
+  const finishLead = () => {
+    if (!lead?.isJoined) return;
+    const own = { ...lead.token.layout, ...formsOf(lead.texts), ...lead.usual ? {} : { joins: lead.joins } };
+    // Its end is the last one's, and each one's before is in the seam
+    delete own.after;
+    if (lead.after) own.after = lead.after;
+    lead.token.layout = Object.keys(own).length > 0 ? own : undefined;
+  };
   // The block before the first of the fences before a block, or none
   let fencedAfter: { block: typeof before } | undefined;
   // The first of the directives of a paragraph's indent before a block
@@ -1222,6 +1251,9 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     const items = tokens.slice(from, to).filter(token => token.type === 'list_item');
     if (items.some(token => token.blankLineBefore)) for (const token of items) token.layout = { ...token.layout, loose: false };
   }
+  // A comment whose blank lines export notes with it, which is any but one in
+  // an item, a quote or a note
+  const isCounted = (token: MdToken) => isCommentAlone(token) && !(token.htmlCommentIndex === undefined && (!!inNote || !!token.listContinuation || token.type === 'blockquote'));
   for (const [k, token] of tokens.entries()) {
     const range = token.sourceRange;
     let start = range ? lineAt(range[0]) : -1;
@@ -1244,9 +1276,9 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       let count = 1;
       while (isPartOf(tokens[k + count])) count++;
       const found = end > start ? changeParts(lines, start, end) : [];
-      parts = found.length === count && count > 1 ? found.map((part, n) => [tokens[k + n], part]) : [];
+      parts = found.length === count && count > 1 ? new Map(found.map((part, n) => [tokens[k + n], part])) : new Map();
     }
-    const part = token.splitPart && parts.find(([one]) => one === token)?.[1];
+    const part = token.splitPart && parts.get(token);
     if (part) {
       ({ start, end } = part);
       if (isPartOf(tokens[k - 1])) before = undefined;
@@ -1285,7 +1317,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     /** What is between this part and the one before it (see
      *  BlockLayout.seam), where that isn't a blank line */
     const seamBefore = (): string | undefined => {
-      const last = parts.find(([one]) => one === tokens[k - 1])?.[1];
+      const last = parts.get(tokens[k - 1]);
       if (!last || last.end >= start) return undefined;
       const [spaces, tail] = changeOpenedAt(lines[last.end - 1]) ?? ['', spacesAtEnd(lines[last.end - 1])];
       const seam = (spaces && spaces + '\r') + tail + '\n' + lines.slice(last.end, start).map(line => line + '\n').join('') + /^[ \t>]*/.exec(lines[start])![0];
@@ -1298,17 +1330,14 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       if (!part) return false;
       const texts = textsOf.get(token) ?? [];
       if (!isJoined || !lead) {
+        finishLead();
         lead = { token, texts: [...texts], joins: [...all.joins], usual: all.usual };
         return false;
       }
       pushAll(lead.texts, texts);
       pushAll(lead.joins, all.joins);
       lead.usual &&= all.usual;
-      const own = { ...lead.token.layout, ...formsOf(lead.texts), ...lead.usual ? {} : { joins: lead.joins } };
-      // Its end is the last one's, and each one's before is in the seam
-      delete own.after;
-      if (layout.after) own.after = layout.after;
-      lead.token.layout = Object.keys(own).length > 0 ? own : undefined;
+      [lead.after, lead.isJoined] = [layout.after, true];
       const seam = seamBefore();
       if (seam) token.layout = { seam };
       textsOf.delete(token);
@@ -1316,9 +1345,14 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       return true;
     };
     const sameLine = !!before && start < before.end;
+    /** The first line of its directives after `past`, or its own */
+    const directivesFrom = (past: number): number => {
+      const first = token.type === 'table' ? lines.slice(past, start).findIndex(line => TABLE_DIRECTIVE.test(line)) : -1;
+      return indentFrom ?? (first === -1 ? start : past + first);
+    };
     const fence = (isCommentAlone(token) || token.itemFence !== undefined) && end === start + 1 && FENCE_LINE.test(lines[start]);
     if (fence) fencedAfter ??= { block: before };
-    else if (isCommentAlone(token) && !TABLE_DIRECTIVE.test(lines[start]) && !INDENT_DIRECTIVE.test(lines[start])) fencedAfter = undefined;
+    else if (isCounted(token) && !TABLE_DIRECTIVE.test(lines[start]) && !INDENT_DIRECTIVE.test(lines[start])) fencedAfter = undefined;
     if (token.itemFence !== undefined) continue;
     const isDirective = isCommentAlone(token) && end === start + 1 && (TABLE_DIRECTIVE.test(lines[start]) || INDENT_DIRECTIVE.test(lines[start]));
     const leads = !began && !inNote && !isDirective;
@@ -1328,13 +1362,13 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       continue;
     }
     const inList = token.type === 'list_item' && !!before && (before.token.type === 'list_item' || !!before.token.listContinuation);
-    if (fencedAfter && !isCommentAlone(token)) {
+    if (fencedAfter && !isCounted(token) && !isDirective && !fence) {
       const { block } = fencedAfter;
       fencedAfter = undefined;
       const from = block?.end ?? bodyStart;
       let to = indentFrom ?? start;
       if (token.type === 'table') for (let line = start - 1; line >= from && (!lines[line].trim() || TABLE_DIRECTIVE.test(lines[line])); line--) if (lines[line].trim()) to = line;
-      const above = (!block || !isCommentAlone(block.token)) ? gapFrom(from, to) : undefined;
+      const above = (!block || !isCounted(block.token)) ? gapFrom(from, to) : undefined;
       if (above !== undefined) {
         layout.above = above;
         hold(from, to);
@@ -1350,27 +1384,22 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       if (sameLine) {
         if (start === before.start) layout.above = null;
       } else {
-        let to = start;
-        if (token.type === 'table') {
-          const first = lines.slice(before.end, start).findIndex(line => TABLE_DIRECTIVE.test(line));
-          if (first !== -1) to = before.end + first;
-        }
-        if (indentFrom !== undefined) to = indentFrom;
-        const above = gapFrom(before.end, to);
+        const to = directivesFrom(before.end), above = gapFrom(before.end, to);
         const startsQuote = token.type === 'blockquote' && QUOTE_START.test(above ?? '') && (before.token.type !== 'blockquote' || /^[ \t]*\n/.test(above!));
-        const inQuotes = !startsQuote && token.type === 'blockquote' && before.token.type === 'blockquote' && !/[^\s>]/.test(above ?? '');
+        const inQuotes = !startsQuote && !(inNote && !above?.includes('>')) && token.type === 'blockquote' && before.token.type === 'blockquote' && !/[^\s>]/.test(above ?? '');
         if (!inQuotes && above !== undefined && (!above.includes('>') || startsQuote || token.type === 'code_block' || /[^\s>]/.test(above) || !!before.token.layout?.below) && (above !== '\n' || inList && token.listStart && (token.level ?? 1) <= levelOf(before.token)) && !(inList && !inNote && above === '' && !before.token.layout?.below && !(token.listStart && (token.level ?? 1) <= levelOf(before.token)))) {
           layout.above = above;
-          if (above === '' && (indentFrom !== undefined || !adjoins(blockKindOf(before.token), blockKindOf(token)))) layout.under = blockKindOf(before.token);
+          if (above === '' && (indentFrom !== undefined || token.underlined || !adjoins(blockKindOf(before.token), blockKindOf(token)))) layout.under = blockKindOf(before.token);
           hold(before.end, to);
         }
       }
-    } else if (before && !sameLine && indentFrom === undefined && !fence) {
-      // Beside a comment, whose blank lines export notes with it
-      const above = gapFrom(before.end, start);
-      if (above !== undefined && (/[^\s>]/.test(above) || token.type === 'blockquote' && QUOTE_START.test(above)) && fencesOn(above).length === 0 && !TABLE_DIRECTIVE.test(above)) {
+    } else if (before && !sameLine && !fence) {
+      // Beside a comment
+      const isUncounted = [token, before.token].some(one => isCommentAlone(one) && !isCounted(one));
+      const to = isUncounted ? directivesFrom(before.end) : start, above = isUncounted || indentFrom === undefined ? gapFrom(before.end, to) : undefined;
+      if (above !== undefined && (/[^\s>]|^[ \t]+$/m.test(above) || isUncounted && above !== '\n' && !/^[ \t]*>/m.test(above) || token.type === 'blockquote' && QUOTE_START.test(above)) && fencesOn(above).length === 0 && !TABLE_DIRECTIVE.test(above)) {
         layout.above = above;
-        hold(before.end, start);
+        hold(before.end, to);
       }
     }
     let from = indentFrom ?? start;
@@ -1489,6 +1518,9 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     const startsWithSpace = firstShown?.type === 'html_comment' || firstShown?.type === 'text' && /^[ \t]/.test(firstShown.text);
     // Raw HTML's lines are its text
     const isHtml = isCommentAlone(token) || token.runs.length > 0 && token.runs.every(run => run.rawHtml);
+    // Nor does import's tab go before a comment's in an item, as Word has the spaces past the item's
+    const column = ' '.repeat(columns[columns.length - 1] ?? 0);
+    if (tabs && column && isCommentAlone(token) && lines[start].startsWith(column)) layout.first = column;
     if (!isHtml && (token.type === 'paragraph' || token.type === 'list_item' || token.type === 'heading')) {
       const { underlined } = token;
       if (token.type === 'heading') {
@@ -1519,11 +1551,19 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     }
     noteBareLatex(token.runs, lines.slice(start, end).join('\n').slice(prefix.length));
     // The comments whose text is on its lines, in a quote not those export
-    // moved there from paragraphs of their own
+    // moved there from paragraphs of their own, but for those with a mark of
+    // their own, as they're beside its text (see inPlace)
     if (token.type !== 'code_block' && token.type !== 'table') {
-      const texts = [...lines.slice(start, end).join('\n').matchAll(COMMENT_TEXT_START)].map(match => match[1]);
-      const ended = token.runs.flatMap(run => run.type === 'comment_range_end' && run.commentId !== undefined ? [run.commentId] : []);
-      if (texts.join('\n') !== ended.join('\n')) layout.comments = texts;
+      const inPlace = new Set<string | undefined>(), note = (runs: MdRun[] = []) => {
+        for (const run of runs) {
+          if (run.inPlace) inPlace.add(run.commentId);
+          for (const side of [run.innerRuns, run.oldRuns, run.newRuns]) note(side);
+        }
+      };
+      note(withoutCommentBodyLines(token.runs));
+      const texts = [...lines.slice(start, end).join('\n').matchAll(COMMENT_TEXT_START)].flatMap(match => inPlace.has(match[1]) ? [] : [match[1]]);
+      const ended = token.runs.flatMap(run => run.type === 'comment_range_end' && run.commentId !== undefined && !inPlace.has(run.commentId) ? [run.commentId] : []);
+      if (texts.join('\n') !== ended.sort(byCommentId).join('\n')) layout.comments = texts;
     }
     if (token.type === 'code_block') {
       const code = token.runs[0]?.text ?? '';
@@ -1541,27 +1581,29 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (token.type === 'blockquote' && before && !sameLine) {
       // The lines of the quote before it in the quote
       const between = lines.slice(before.end, start);
-      if (before.token.type === 'blockquote' && between.every(line => /^[ \t>]*>[ \t]*$/.test(line)) && !(between.length === 1 && !token.quoteStart && before.token.level === token.level
-        && between[0].trimStart() === '> '.repeat(token.level ?? 1).trimEnd())) {
+      if (before.token.type === 'blockquote' && between.every(line => /^[ \t>]*>[ \t]*$/.test(line)) && !(!inNote && between.length === 1 && !token.quoteStart && !token.alertLead && before.token.level === token.level
+        && (token.listContinuation ? between[0].trimStart() : between[0]) === '> '.repeat(token.level ?? 1).trimEnd())) {
         layout.above = between.map(line => line + '\n').join('');
         if (!layout.above) layout.under = 'quote';
       }
+      if (token.alertType && !token.alertLead && before.token.type === 'blockquote' && (before.token.level ?? 1) > (token.level ?? 1)) layout.alert = '';
     }
     // Not an alert's with text on its marker's line
     const quoteStart = token.type !== 'blockquote' ? undefined : !token.alertLead ? start : /\]\s*\\?$/.test(lines[start]) ? start + 1 : undefined;
     if (token.alertLead) {
       const line = sameLine ? text : lines[start], written = ALERT_LINE.exec(line)?.[0];
       const standard = (token.listContinuation && !sameLine ? indent : '') + '> '.repeat(token.level ?? 1) + toGfmAlertMarker(token.alertType!);
-      if (written !== undefined && written !== standard + (written === line ? '' : ' ')) layout.alert = written;
+      // In a note, always, as Word shows none there
+      if (written !== undefined && (inNote || written !== standard + (written === line ? '' : ' '))) layout.alert = written;
     }
     // What its first line has before its text
     const quoteMarks = quoteStart === undefined || quoteStart === end ? '' : /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})(?:[ \t]+|$))*(?:(?<=[-+*.)][ \t]+)\[[ xX]\][ \t]+)?/.exec(sameLine && quoteStart === start ? text : lines[quoteStart])![0];
-    const quotedCode = quoteStart === start && /^[ \t>]*(?:`{3,}|~{3,})/.test(lines[start]);
+    const quotedCode = quoteStart === start && (/^[ \t>]*(?:`{3,}|~{3,})/.test(lines[start]) || token.fromCode && /^(?:[ \t]*>)+ ?(?: {4}|\t)/.test(lines[start]));
     if (quotedCode) {
       const code = token.runs.map(run => run.type === 'hardbreak' ? '\n' : run.text).join('').split('\n');
-      const [opener] = /^[ \t>]*(?:`{3,}|~{3,})[ \t]*/.exec(lines[start])!;
-      const fence = fenceOf(lines.slice(start, end), code, lines[start].slice(opener.length), '');
-      if (fence) layout.fence = { ...fence, open: lines[start] };
+      const opener = /^[ \t>]*(?:`{3,}|~{3,})[ \t]*/.exec(lines[start])?.[0];
+      const fence = fenceOf(lines.slice(start, end), code, opener === undefined ? '' : lines[start].slice(opener.length), '');
+      if (fence) layout.fence = opener === undefined ? fence : { ...fence, open: lines[start] };
     } else if (quoteStart !== undefined && quoteStart < end) {
       const standard = (token.listContinuation ? indent : '') + '> '.repeat(token.level ?? 1);
       const own = sameLine && quoteStart === start;
@@ -1594,7 +1636,9 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
         for (let line = past - 1; line >= bodyStart && (!lines[line].trim() || TABLE_DIRECTIVE.test(lines[line])); line--) first = line;
         layout.hoisted = [lines.slice(first, past).map(line => line + '\n').join(''), k - 1 - from];
       }
-      if (directives !== directivesOf(directives) + (directives ? '\n' : '') || token.html && directives) layout.directives = directives;
+      // More than one can be in another order than import's
+      const own = directivesOf(directives);
+      if (own.length > 1 || directives !== own.map(line => line + '\n').join('') || token.html && directives) layout.directives = directives;
     }
     if (token.type === 'table' && token.sourceFormat === 'grid') {
       let last = start;
@@ -1629,6 +1673,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (Object.keys(layout).length > 0) token.layout = { ...token.layout, ...layout };
     before = { token, start, end, prefix };
   }
+  finishLead();
   // The form of the most of its emphasis, or in a note, of the paper's, and
   // each block's in another
   const emphasis = inNote ? inNote.emphasis : usualEmphasis([...textsOf.values()].flat());
@@ -1639,23 +1684,19 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
   }
   leaveOpen('section');
   leaveOpen('style');
+  // In a note, after the fence that closes its last style's block too
+  if (inNote && fencedAfter?.block && !isCounted(fencedAfter.block.token)) before = fencedAfter.block;
   noteBelow(lines.length);
   // The definitions a note ends with, which are its own
   if (inNote && before) {
     let end = before.end;
     for (const [start, past] of definitions) if (start >= end && lines.slice(end, start).every(line => !line.trim())) end = past;
-    if (end > before.end && gapFrom(before.end, end) !== undefined) {
-      before.token.layout = { ...before.token.layout, below: lines.slice(before.end, end).map(line => '\n' + line).join('') };
-      hold(before.end, end);
-    }
+    if (end > before.end && gapFrom(before.end, end) !== undefined) addBelow(before, end);
   }
   let last = lines.length;
   while (last > 0 && !lines[last - 1].trim()) last--;
-  if (fencedAfter?.block && inNote && !isCommentAlone(fencedAfter.block.token)) {
-    // The fence that closes the note's last style's block
-    const { token, end } = fencedAfter.block;
-    if (gapFrom(end, lines.length) !== undefined) token.layout = { ...token.layout, below: lines.slice(end, lines.length).join('\n').trimEnd().replace(/^/, '\n') };
-  }
+  // The fence that closes the note's last style's block
+  if (fencedAfter?.block && inNote && !isCounted(fencedAfter.block.token) && last > fencedAfter.block.end && gapFrom(fencedAfter.block.end, lines.length) !== undefined) addBelow(fencedAfter.block, last);
   if (fencedAfter && !inNote) before = fencedAfter.block;
   const after = before || !began || fencedAfter ? gapFrom(before?.end ?? bodyStart, lines.length) ?? (before ? undefined : quotedBefore(lines.length)) : undefined;
   if (after?.trim()) {

@@ -66,9 +66,11 @@ A paper that goes to Word and comes back with nothing changed there must be the 
 bun scripts/round-trip.ts ~/papers paper.md
 # Papers made at random, the same ones for the same seed
 bun scripts/round-trip.ts --random 5000 --seed 3
+# Every two kinds of block, one after the other, in the text, lists, quotes and notes
+bun scripts/round-trip.ts --pairs
 ```
 
-`src/round-trip.test.ts` does the same with the short papers in `test/fixtures/round-trip-cases.txt`, one a line, and with random papers. When one comes back otherwise, add the least of it that does as a line there. `src/docs-roundtrip.test.ts` does the repository's own Markdown.
+`src/round-trip.test.ts` does the same with the short papers in `test/fixtures/round-trip-cases.txt`, one a line, with random papers, and with every two kinds of block (`test/block-pairs.ts`). When one comes back otherwise, add the least of it that does as a line there. `src/docs-roundtrip.test.ts` does the repository's own Markdown.
 
 ## PDF Page Counts
 

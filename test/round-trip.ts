@@ -18,10 +18,10 @@ const embedResolver: EmbedResolver = { resolveRelative: (from, path) => resolve(
 export async function changedFiles(file: string, paper: string): Promise<Array<[name: string, was: string, came: string]>> {
   const folder = dirname(file), named = parseFrontmatter(paper.replace(/^\uFEFF/, '')).metadata.bibliography;
   const bib = [named, named && named + '.bib', basename(file, '.md') + '.bib'].flatMap(name => name ? read(resolve(folder, name)) ?? [] : [])[0];
-  const bibtex = bib && new TextDecoder().decode(bib);
+  const bibtex = bib && new TextDecoder('utf-8', { ignoreBOM: true }).decode(bib);
   const { docx } = await convertMdToDocx(paper.replace(/^\uFEFF/, ''), { bibtex, documentPath: file, sourceDir: folder, embedResolver, authorName: 'Author', file: paper });
   const output = markdownFileOutput(file, () => true);
-  const back = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: () => output.pictures(projectFiles(() => [folder], '')), existingBibtex: bibtex });
+  const back = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: () => output.pictures(projectFiles(() => [folder], '')) });
   const files: Array<[string, string, string]> = [[file, paper, back.markdown], ...[...back.markdownFiles ?? []].map(([name, came]): [string, string, string] => [resolve(folder, name), readFileSync(resolve(folder, name), 'utf8'), came])];
   if (bibtex && back.bibtex) files.push([named ?? basename(file, '.md') + '.bib', bibtex, back.bibtex]);
   return files.filter(([, was, came]) => was !== came);

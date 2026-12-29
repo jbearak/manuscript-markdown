@@ -180,7 +180,7 @@ function standsAlone(text: string, at: number, c: string): boolean {
  *  would start a block, one after others if it `continues` a paragraph,
  *  `known` whether the paper's Markdown is, so that `paper` has all it
  *  writes with a backslash, and `ends` whether the text ends its block. */
-export function characterWriter(paper: WrittenCharacters | undefined, startsBlock: (line: string, continues: boolean) => boolean, known = false): (markdown: string, ends?: boolean) => string {
+export function characterWriter(paper: WrittenCharacters | undefined, startsBlock: (line: string, continues: boolean) => boolean, known = false, rulesAreText = false): (markdown: string, ends?: boolean) => string {
   const seen = new Map<string, number>();
   const papers = new Map<string, Map<number, string>>();
   for (const [character, written, at] of paper ?? []) {
@@ -222,7 +222,7 @@ export function characterWriter(paper: WrittenCharacters | undefined, startsBloc
         if (known && line.includes('&')) line = line.replace(/&(?:lt|gt);/g, decodeHTML);
         // One of = alone is a heading's underline only after a line end, where
         // it goes on the line before then (see withLineEnds in converter.ts)
-        if (/^\d*$/.test(before) && (TABLE_RULE.test(line) && !/^[-+*][ \t]/.test(line) ? start > 0 && cellsOn(line) === cellsOn(/[^\n\v]*$/.exec(markdown.slice(0, start - 1))![0]) : !isInSpan(at) && !beginsNone(at) && !/^=+[ \t]*$/.test(line) && startsBlock(line, start > 0))) continue;
+        if (/^\d*$/.test(before) && (TABLE_RULE.test(line) && !/^[-+*][ \t]/.test(line) ? !rulesAreText && start > 0 && cellsOn(line) === cellsOn(/[^\n\v]*$/.exec(markdown.slice(0, start - 1))![0]) : !isInSpan(at) && !beginsNone(at) && !/^=+[ \t]*$/.test(line) && startsBlock(line, start > 0))) continue;
       }
       changes.push({ at, length: written.length + more.length, to, kind: !own && '*_'.includes(character) && standsAlone(markdown, at, character) ? 'alone' : character === ']' ? '[' : character });
     }

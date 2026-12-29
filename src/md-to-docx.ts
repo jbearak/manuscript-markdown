@@ -607,6 +607,8 @@ export interface DocxGenState {
   // A range writes nothing without a body of its ID in the text or
   // its notes (see prescanCommentIds).
   commentBodiesById?: ReadonlyMap<string, MdRun>;
+  /** The IDs of the comments a range starts of, in the body or a note */
+  rangedComments?: ReadonlySet<string>;
   relationships: Map<string, string>; // URL -> rId
   nextRId: number;
   rIdOffset: number; // reserved rIds for fixed relationships (styles, numbering, comments, theme, settings)
@@ -2036,15 +2038,12 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
     } else if (run.type === 'comment_range_end') {
       const mdId = run.commentId || '';
       const numericId = state.commentIdMap.get(mdId);
-      if (numericId === undefined) {
-        state.warnings.push(`Unmatched comment range end marker: {/${mdId}}`);
-        continue;
-      }
+      if (numericId === undefined) state.warnings.push(`Unmatched comment range end marker: {/${mdId}}`);
       if (run.unwrittenRangeMarker) {
         const [before, after] = run.spacesDropped ?? ['', ''];
         xml += writtenMark(JSON.stringify([before, strayMarker(run), after]), state, strayMarkName);
-        continue;
       }
+      if (numericId === undefined || run.unwrittenRangeMarker) continue;
       xml += '<w:commentRangeEnd w:id="' + numericId + '"/>';
       xml += '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="' + numericId + '"/></w:r>';
       const replyRanges = replyRangesOf(state.replyRanges, numericId);
@@ -2053,7 +2052,14 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         xml += '<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"' + reply.replyId + '\"/></w:r>';
       }
     } else if (run.type === 'comment_body_with_id') {
-      if (state.commentIdMap.get(run.commentId || '') === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
+      const numericId = state.commentIdMap.get(run.commentId || '');
+      // Where it is, or itself, where no range has its ID
+      if (run.inPlace) {
+        const [before, after] = run.inPlace, unranged = state.rangedComments && !state.rangedComments.has(run.commentId || '');
+        const written = !unranged ? '{#' + run.commentId + '>>}' : run.consecutiveReplies ? undefined : run.source;
+        if (written && (numericId === undefined || !hasCommentWithId(state.comments, numericId))) xml += writtenMark(JSON.stringify([before, written, after]), state, strayMarkName);
+      }
+      if (numericId === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
       // How many ZWSPs it starts with says what it was, for import: two a
@@ -3558,7 +3564,7 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
       cellsXml += '<w:tc>' + tcPr;
       // Auto-bold header cells to match Word's default table header styling.
       // Word applies bold to header rows via table styles; we reproduce that here.
-      const cellRuns = withoutCommentBodyLines(row.header ? cell.runs.map(boldHeaderRun) : cell.runs);
+      const cellRuns = withoutCommentBodyLines(row.header ? cell.runs.map(run => boldHeaderRun(run)) : cell.runs, true);
       // The column's or cell's alignment, which jc sets after spacing
       const cellPPr = cell.align
         ? tablePPr.replace(spacingZero, spacingZero + '<w:jc w:val="' + cell.align + '"/>')
@@ -3602,16 +3608,18 @@ function markedTable(token: MdToken, state: DocxGenState, ...rest: [MdToDocxOpti
   return last === first ? own : own.slice(0, last + moved) + own.slice(last + moved).replace(start, cell => cell + layoutMark(token, state));
 }
 
-/** A header cell's run in bold, noting where the paper has it so, and a tracked change's or a comment's range
- *  in it, whose text import reads without the bold too */
-function boldHeaderRun(run: MdRun): MdRun {
-  if (run.type === 'text') return { ...run, bold: true, boldInHeader: !!run.bold };
+/** A header cell's run in bold, noting where the paper has it so, or what
+ *  it's in, and a tracked change's or a comment's range in it, whose text
+ *  import reads without the bold too */
+function boldHeaderRun(run: MdRun, inBold = false): MdRun {
+  const bold = inBold || !!run.bold, inside = (runs: MdRun[]) => runs.map(inner => boldHeaderRun(inner, bold));
+  if (run.type === 'text') return { ...run, bold: true, boldInHeader: bold };
   if (run.type !== 'critic_add' && run.type !== 'critic_del' && run.type !== 'critic_sub' && run.type !== 'critic_highlight') return run;
   return {
     ...run, bold: true,
-    ...(run.innerRuns ? { innerRuns: run.innerRuns.map(boldHeaderRun) } : {}),
-    ...(run.oldRuns ? { oldRuns: run.oldRuns.map(boldHeaderRun) } : {}),
-    ...(run.newRuns ? { newRuns: run.newRuns.map(boldHeaderRun) } : {}),
+    ...(run.innerRuns ? { innerRuns: inside(run.innerRuns) } : {}),
+    ...(run.oldRuns ? { oldRuns: inside(run.oldRuns) } : {}),
+    ...(run.newRuns ? { newRuns: inside(run.newRuns) } : {}),
   };
 }
 
@@ -3951,10 +3959,12 @@ function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles'
 }
 
 /** A multi-paragraph comment can repeat its body. Only different bodies
- * for the same ID lose information when Word keeps the first one. */
-function commentBodiesIn(tokens: MdToken[], state: DocxGenState, bodies = new Map<string, MdRun>(), conflicts?: Set<string>): Map<string, MdRun> {
+ * for the same ID lose information when Word keeps the first one. The IDs
+ * of the ranges go in `ranged`. */
+function commentBodiesIn(tokens: MdToken[], state: DocxGenState, bodies = new Map<string, MdRun>(), conflicts?: Set<string>, ranged?: Set<string>): Map<string, MdRun> {
   const collect = (runs: MdRun[] = []) => {
     for (const run of runs) {
+      if (run.type === 'comment_range_start') ranged?.add(run.commentId || '');
       if (run.type === 'comment_body_with_id') {
         const id = run.commentId || '';
         const first = bodies.get(id);
@@ -6042,12 +6052,14 @@ export async function convertMdToDocx(
   const customStyles = undeclared.length > 0 ? { ...frontmatter.styles, ...Object.fromEntries(undeclared) } : frontmatter.styles;
   state.customStyles = customStyles;
   const conflictingIds = manuscript ? new Set<string>() : undefined;
-  const bodies = commentBodiesIn(tokens, state, new Map(), conflictingIds);
-  for (const { tokens: noteBody } of parsedNotes.values()) commentBodiesIn(noteBody, state, bodies, conflictingIds);
+  const ranged = new Set<string>();
+  const bodies = commentBodiesIn(tokens, state, new Map(), conflictingIds, ranged);
+  for (const { tokens: noteBody } of parsedNotes.values()) commentBodiesIn(noteBody, state, bodies, conflictingIds, ranged);
   for (const id of conflictingIds ?? []) {
     state.warnings.push('More than one comment uses comment ID ' + id + '. Give each comment a distinct ID across the paper to keep both in Word.');
   }
   state.commentBodiesById = bodies;
+  state.rangedComments = ranged;
 
   // A body whose range is in a note waits for the notes' ranges, which
   // register after the body is written, so that the body's IDs, and the

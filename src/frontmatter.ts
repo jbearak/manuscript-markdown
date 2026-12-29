@@ -1321,7 +1321,7 @@ function readFrontmatterLayout(markdown: string, asWritten: boolean, changesNoth
         if (!named.has(canonical!)) {
           named.add(canonical!);
           const isImplied = changesNothing?.(canonical!);
-          const isStandard = keyLines(metadata, key)?.join('\n') === text && !isImplied;
+          const isStandard = keyLines(settingsAsRead(metadata), key)?.join('\n') === text && !isImplied;
           if (!isStandard) unused = true;
           layout.push(isStandard ? key : { as: key, text, ...isImplied ? { implied: true } : {} });
           continue;
@@ -1431,6 +1431,21 @@ function frontmatterEmitters(metadata: Frontmatter, lines: string[]): Record<str
   return emitters;
 }
 
+/** `metadata` with each list of the headings' and the title's settings
+ *  as import reads it from Word: without the values at its end that repeat
+ *  the one before them, which the rest take anyway, or, of a title of
+ *  `titleLines` lines, those of no line */
+function settingsAsRead(metadata: Frontmatter, titleLines = Infinity): Frontmatter {
+  const short = { ...metadata };
+  for (const key of ['headerFont', 'headerFontSize', 'headerFontStyle', 'titleFont', 'titleFontSize', 'titleFontStyle'] as const) {
+    const values: Array<string | number> | undefined = metadata[key];
+    let end = Math.min(values?.length ?? 0, key.startsWith('title') ? titleLines : Infinity);
+    while (end > 1 && values![end - 1] === values![end - 2]) end--;
+    if (values && end < values.length) Object.assign(short, { [key]: values.slice(0, end) });
+  }
+  return short;
+}
+
 /** A key's lines as import writes them from `metadata`, or undefined for a
  *  key it writes none for. Each is one line, though a value read from a
  *  .docx, as its author or a style's font, has a line end, which would
@@ -1512,7 +1527,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
       const written = item.text.split('\n');
       const now = keyLines(metadata, item.as);
       markEmitted(item.as);
-      if (item.implied && !now?.length || now?.join('\n') === keyLines(readFrontmatterLines(written, []).metadata, item.as)?.join('\n')) pushAll(lines, written);
+      if (item.implied && !now?.length || now?.join('\n') === keyLines(settingsAsRead(readFrontmatterLines(written, []).metadata, metadata.title?.length || undefined), item.as)?.join('\n')) pushAll(lines, written);
       else {
         // With the comments before it
         const start = written.findIndex(line => !isBlankLine(line) && line[0] !== '#');

@@ -7,6 +7,7 @@ import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import type { EmbedResolver } from './embed-preprocess';
 import { fastestRunAsync, GROWTH_LIMIT, growthOverSixteenfoldAsync } from './test-timing';
+import { blockPairs } from '../test/block-pairs';
 import { randomPaper } from '../test/random-paper';
 import { blocksOf, wordEdits, wordsShown } from '../test/word-edits';
 
@@ -64,6 +65,11 @@ describe('a paper comes back from Word as it was', () => {
     expect(await changed(fc.sample(randomPaper, { numRuns: 400, seed: 20261229 }))).toEqual([]);
   }, 60_000);
 
+  // `bun scripts/round-trip.ts --pairs` puts each pair everywhere
+  it('every two kinds of block, one after the other', async () => {
+    expect(await changed(blockPairs(false).map(([, paper]) => paper))).toEqual([]);
+  }, 60_000);
+
   /** `paper`, and `section` it includes, as they come back */
   async function withSection(paper: string, section: string): Promise<[string, string | undefined]> {
     const reads: EmbedResolver = { resolveRelative: (from, path) => join(from, '..', path).replace(/\\/g, '/'), readFile: path => path === '/paper/parts/section.md' ? new TextEncoder().encode(section) : embedResolver.readFile(path) };
@@ -106,7 +112,6 @@ describe('a paper that doesn\'t come back as it was yet', () => {
     ['a definition of a link to a data: URL', 'See [a][b].\n\n[b]: data:image/png;base64,AAAA'],
     ['the spaces before a cell\'s text in a grid table', '+-----+\n|  a  |\n+=====+\n| b   |\n+-----+'],
     ['a link that goes nowhere in a tracked change', '{++[Smith]()++}'],
-    ['a comment on no text, in some', 'a {#1>>c<<} b'],
     ['an equation of its own line in a heading', '# A $$x$$'],
     ['a \\ before the < of a URL in < and >', 'x \\<https://e.com>'],
     ['an alert\'s marker over an underline, which makes it a heading\'s text', '> [!NOTE]\n> a\n> ---\n> b'],
@@ -316,6 +321,7 @@ describe('an edit in Word changes only what was edited', () => {
     ['the text before a line break of a tag deleted', 'a<br>\nb __c__\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t>a</w:t></w:r>', ''); }, '<br> b __c__\n'],
     ['the paragraph between an HTML table and a heading deleted', '<table>\n<tr><td>x</td></tr>\n</table>\n\nMid.\n# H\nb\n', blocks => blocks.splice(1, 1), '<table>\n<tr><td>x</td></tr>\n</table>\n\n# H\nb\n'],
     ['the item between an item\'s HTML table and another deleted', '- item\n\n  <table>\n  <tr><td>c</td></tr>\n  </table>\n\n  - gone\n  - b\n- c\n', blocks => blocks.splice(blocks.findIndex(block => block.includes('gone')), 1), '- item\n\n  <table>\n  <tr><td>c</td></tr>\n  </table>\n\n  - b\n- c\n'],
+    ['the same where the table is indented more', '- item\n\n    <table><tr><td>c</td></tr></table>\n\n  - gone\n  - b\n', blocks => blocks.splice(blocks.findIndex(block => block.includes('gone')), 1), '- item\n\n    <table><tr><td>c</td></tr></table>\n\n  - b\n'],
     ['the paragraph between an HTML table and a comment deleted', '<table>\n<tr><td>x</td></tr>\n</table>\n\nMid.\n<!-- c -->\nText.\n', blocks => blocks.splice(1, 1), '<table>\n<tr><td>x</td></tr>\n</table>\n\n<!-- c -->\nText.\n'],
     ['an empty item that stands for code joined to the paragraph before', 'Text:\n\n- ```\n  x\n  ```\n\nMore __b__.\n', blocks => { blocks[0] = blocks[0].replace('</w:p>', blocks[1].replace(START, '')); blocks.splice(1, 1); }, 'Text:\n\nMore __b__.\n'],
     ['a paragraph added under a heading whose text is right under it', '# A\nb\n', blocks => { blocks.splice(1, 0, '<w:p>' + run('New.') + '</w:p>'); }, '# A\n\nNew.\n\nb\n'],
@@ -452,6 +458,7 @@ describe('how a Word file says a paper is laid out', () => {
   it.each<[string, (n: number) => string]>([
     ['code and line breaks', n => '`a`<br> '.repeat(n) + 'end'],
     ['links', n => '[a] **https://e.com** [b]() [c][] '.repeat(n) + '\n\n[a]: /x\n[c]: /y\n'],
+    ['many in one change', n => '{++' + Array(n).fill('{==a==} `b` \\* c').join('\n\n') + '++}\n'],
     ['spaces after a link', n => '[a]:' + ' '.repeat(20 * n) + 'b c\n\n[a]: /x\n'],
     ['cells of an HTML table', n => '<table>\n' + Array.from({ length: n }, (_, k) => '<tr><td>' + fc.sample(fc.string({ unit: fc.constantFrom(...'abcdefgh ') , minLength: 300, maxLength: 300 }), { numRuns: 1, seed: k })[0] + '</td></tr>\n').join('') + '</table>'],
   ])('is written and read in time in line with the length of a paragraph of %s', async (_name, of) => {

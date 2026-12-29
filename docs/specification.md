@@ -2266,7 +2266,7 @@ The `#id` appears between `{` and `>>`, extending the existing comment syntax. A
 
 A body can go on the lines after its paragraph, in a paragraph of its own, or at either end of a line. It adds no text to Word: the line ends and spaces around it, and a paragraph that holds only bodies, don't export. A quote right before or after such a paragraph comes back as many blank lines from the block on its other side as the side of it with more had.
 
-A line break written as one, a `\` or a `<br>`, does, as at the end of a range before its body, `{#1}a<br>{/1}{#1>>note<<}`, though a line end in `breaks` mode or a grid table's cell doesn't. On DOCX import, bodies go on the lines after their paragraph, in a note's too, inside its quote if it has one, or after a blank line below a table.
+A line break written as one, a `\` or a `<br>`, does, as at the end of a range before its body, `{#1}a<br>{/1}{#1>>note<<}`, though a line end in `breaks` mode or a grid table's cell doesn't. On DOCX import, each body goes back where you wrote it. The body of a comment added in Word goes on the lines after its paragraph, in a note's too, inside its quote if it has one, or after a blank line below a table.
 
 A range can go on over paragraphs, and over the cells of a pipe or grid table, from one cell to the next in the table's order, as `| {#1}c | d{/1} |`: and into and out of the table, as `| {#1}c | d |` then `After.{/1}` after the table: import writes a Word comment over several cells, or over cells and the text around their table, so, as one comment, where a comment in each paragraph and cell would give Word one for each. A range open over a whole table needs no ID markers in its cells, an HTML table's too.
 
