@@ -12,9 +12,17 @@ linkify.add('//', null);
 
 interface Link { schema: string; index: number; lastIndex: number; raw: string; url: string }
 
-/** A link linkify-it finds, past the )s right after it that balance its own,
- *  which linkify-it leaves out */
-function balanced(link: Link, text: string): Link {
+/** A link linkify-it finds, without the punctuation and emphasis's marks its
+ *  path ends in, which linkify-it leaves out only before a space, and past
+ *  the )s right after it that balance its own, which it leaves out */
+function balanced(found: Link, text: string): Link {
+  // Its scheme, user and host, which it has whole
+  // From the first /, ? or # that a URL can end before
+  const from = [...found.raw.matchAll(/(?<!:\/?)[/?#]/g)].find(({ index }) => linkify.matchAtStart(found.raw.slice(0, index))?.lastIndex === index)?.index;
+  const path = /^mailto:/i.test(found.schema) || from === undefined ? '' : found.raw.slice(from);
+  const ending = (/^[?#][.,:;!?*_~]*$/.exec(path) ?? /[.,:;!?*_~]*$/.exec(path))![0];
+  const without = (part: string) => part.slice(0, part.length - ending.length);
+  const link = { ...found, raw: without(found.raw), url: without(found.url), lastIndex: found.lastIndex - ending.length };
   const { schema, index, url } = link;
   let { lastIndex } = link;
   let open = /^https?:$/.test(schema) ? [...link.raw].reduce((sum, ch) => sum + (ch === '(' ? 1 : ch === ')' ? -1 : 0), 0) : 0;
@@ -61,6 +69,14 @@ describe('bare addresses', () => {
     ['https://e.org/a?b=[c],[^1]', 'https://e.org/a?b=[c]'],
     ['https://e.org[^1]', 'https://e.org'],
     ['https://e.org/a[1]', 'https://e.org/a[1]'],
+    ['https://e.org/a.*', 'https://e.org/a'],
+    ['https://e.org/a_b_', 'https://e.org/a_b'],
+    ['https://e.org/a~~ b', 'https://e.org/a'],
+    ['(https://e.org/a.)', 'https://e.org/a'],
+    ['https://e.org/a: b', 'https://e.org/a'],
+    ['https://e.org/~a/*b?c=.d', 'https://e.org/~a/*b?c=.d'],
+    ['https://e.org/a_(b.c).', 'https://e.org/a_(b.c)'],
+    ['https://e.org/?', 'https://e.org/'],
     ['https://e.org/?q=[^.]', 'https://e.org/?q=[^.]'],
   ])('in %s', (given, url) => {
     // linkify-it ends the first at its second ), goes on past the characters

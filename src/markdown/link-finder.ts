@@ -9,7 +9,8 @@
  * that ends its sentence, is as linkify-it decides it, which markdown-it reads
  * them with (see link-finder.test.ts), but that parentheses go on to balance,
  * as in https://e.org/a_(b_(c)), and that it ends at a note's reference, as in
- * https://e.org/a.[^1], with the period in the text. linkify-it's regular expressions took time in
+ * https://e.org/a.[^1], with the period in the text, and never with
+ * punctuation or an emphasis's mark, as in *https://e.org/a.* linkify-it's regular expressions took time in
  * the cube of a text's length, as of http://a.b/( over and over. This reads
  * each part of a text once, or a fixed number of times.
  */
@@ -189,13 +190,15 @@ class Search {
     }
   }
 
-  /** Where the path, query and fragment at `start` end */
+  /** Where the path, query and fragment at `start` end. The punctuation at
+   *  their end is the text's, and so is an emphasis's * _ or ~, as in
+   *  *see https://e.org/a.* (GFM §6.9). */
   private pathEnd(start: number): number {
     const { text } = this;
     if (text[start] !== '/' && text[start] !== '?' && text[start] !== '#') return start;
-    let end = start + 1;
-    for (let next = this.pathStep(end); next !== -1; next = this.pathStep(end)) end = next;
-    return end > start + 1 || text[start] === '/' ? end : start;
+    let end = text[start] === '/' ? start + 1 : start;
+    for (let next = this.pathStep(start + 1); next !== -1; next = this.pathStep(next)) if (!'.,:;!?*_~'.includes(text[next - 1])) end = next;
+    return end;
   }
 
   /** Where the URL whose `scheme` ends before `at` ends, or -1 for none */

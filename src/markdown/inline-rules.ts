@@ -69,10 +69,13 @@ const linkify: RuleInline = (state, silent) => {
   if (around && around.count >= MAX_REFUSED_IN_ONE) return false;
   const link = md.linkify.matchAtStart(src, pos - scheme.length, state);
   if (!link) return false;
-  // The *s at its end may end emphasis around it
+  // What ends emphasis around it may be right after its host, as in
+  // ~~https://a.org.~~, and the period before that is text too
   let { length } = link.url;
-  while (link.url[length - 1] === '*') length--;
-  const url = link.url.slice(0, length);
+  while (link.url[length - 1] === '*' || link.url[length - 1] === '~') length--;
+  let url = link.url.slice(0, length);
+  if (url !== link.url) url = md.linkify.matchAtStart(url)?.url ?? url;
+  ({ length } = url);
   const href = md.normalizeLink(url);
   if (!md.validateLink(href)) {
     const end = pos - scheme.length + length;
