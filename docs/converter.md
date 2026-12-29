@@ -6,13 +6,13 @@
 | --- | --- | --- |
 | Import a Word file | Right-click `paper.docx` in Explorer → **Export to Markdown** | `paper.md` and, if the file contains bibliography data, `paper.bib` |
 | Send an editable draft | Open `paper.md` → **Export → Export to Word** | `paper.docx` with Word comments and revisions |
-| Use a journal’s layout | **Export → Export to Word with Template** → choose a `.docx` | Your manuscript with the [template’s styles and page setup](#template-support) |
+| Use a journal’s layout, or keep one set in Word | **Export → Export to Word with Template** → choose a `.docx` | Your manuscript with the [template’s styles and page setup](#template-support) |
 | Check pagination | **Export → Export to PDF** | `paper.pdf` without writing a Word file |
 | Share a web page | **Export → Export to HTML** | `paper.html`, [one file](#export-to-html) that opens in any browser |
 
 The [CLI](cli.md) offers the same conversion directions. For a paper in sections, export [the parent file](guides/research-paper.md#writing-a-paper-in-separate-files).
 
-**Keep the reviewer’s file.** Export uses the Markdown as the entire body of the Word document. A same-named Word file can supply styles, headers and footers, but its edits won’t be merged. Choose **New Name** when prompted, or [import and compare the reviewer’s copy](guides/review.md#bring-back-a-reviewers-copy) first.
+**Keep the reviewer’s file.** Export builds the Word document from the Markdown and takes nothing from a same-named Word file, neither its edits nor its styles, unless you [choose it as the template](#template-support). Choose **New Name** when prompted, or [import and compare the reviewer’s copy](guides/review.md#bring-back-a-reviewers-copy) first.
 
 ## What to check after conversion
 
@@ -464,7 +464,7 @@ DOCX: comment on `Smith 2020` inside the citation `(Smith 2020)`
 
 ## Export to PDF
 
-**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same template (an existing `paper.docx` is reused, as Export to Word reuses it), bibliography and frontmatter settings, and lays that out as pages itself; no other program is needed. It doesn't write or change `paper.docx`.
+**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same bibliography and frontmatter settings, and lays that out as pages itself; no other program is needed. It doesn't read, write or change `paper.docx`. **Export to PDF with Template**, or `--template` on the command line, lays out the `.docx` that **Export to Word with Template** would write.
 
 Because the PDF is the Word document laid out as Word lays it out, it has the same page size, margins, columns, styles, spacing, numbering, footnotes, headers and footers, and about as many pages as the document has in Word.
 
@@ -511,7 +511,7 @@ The converter also supports exporting Markdown back to DOCX, completing the roun
 
 1. Open a Markdown file in VS Code
 2. Click the **Export** submenu in the editor title bar
-3. Choose **Export to Word** for default styling, or **Export to Word with Template** to use a template DOCX for fonts, sizes, and spacing
+3. Choose **Export to Word** for default styling, or **Export to Word with Template** to use a template DOCX for fonts, sizes, spacing, page setup, headers and footers
 
 If a companion `.bib` file exists with the same base name, it is automatically loaded for citation resolution. You can also specify a custom bibliography path in the YAML frontmatter using the `bibliography` field (see [Specification](specification.md#bibtex-companion-file)).
 
@@ -571,7 +571,7 @@ If a style is not bundled, you will be prompted to download it from the [CSL sty
 
 ### Template Support
 
-When using **Export to Word with Template**, the converter extracts styling parts from the template:
+Export takes styling from a Word file only when you name it: with **Export to Word with Template** or **Export to PDF with Template**, or with `--template` on the [command line](cli.md#options). To keep what you set in `paper.docx` itself, such as its fonts or page numbers, choose that file as the template each time you export; you can then replace it. What export takes from a template:
 
 - `word/styles.xml` — heading fonts, body text formatting, spacing. A template from Word in another language gives its built-in styles IDs from the names it shows, as `berschrift1` for German's Überschrift 1 and `Standard` for Normal, and keeps their English names, as `heading 1`. Export finds those styles by name and refers to them by the template's IDs, for the headings, title, quotes, notes, comments and bibliography, and applies the font and spacing settings to them.
 
@@ -593,7 +593,7 @@ Export takes the headers and footers that the template's last section shows, its
 
 The headers and footers start on the document's first page, the only one treated as a first page, and continue through the sections that orientation directives add. Those sections take the page number format too, and their pages count on from the document's first page, which takes the page number start of the template's first section, or else of its last.
 
-Import doesn't put headers and footers in the Markdown, so a document keeps them through Word → Markdown → Word only when the export's template has them. **Export to Word** uses the existing `.docx` as that template.
+Import doesn't put headers and footers in the Markdown, so a document keeps them through Word → Markdown → Word only when the export's template has them. Choose the original `.docx` as the template to keep them.
 
 ## XML encodings and measurements
 

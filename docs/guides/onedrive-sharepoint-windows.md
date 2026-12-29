@@ -44,7 +44,7 @@ Commit the Markdown, bibliography and supporting files as usual. Each collaborat
 1. **Import the shared draft.** In VS Code's Explorer, right-click the linked `paper.docx` and choose **Export to Markdown**. On a first import, look for `paper.md` beside the link. If a bibliography opens too, switch back to the Markdown tab. If your manuscript already exists, choose **New Name** to keep your draft and check the [bibliography destination](review.md#shared-bibliographies).
 2. **Edit in Markdown.** If you imported under a new name, [compare drafts](review.md#bring-back-a-reviewers-copy) and reconcile the changes in `paper.md`. Exporting from `paper-reviewed.md` would target `paper-reviewed.docx`, bypassing your link. Use [annotations](review.md#propose-an-edit) for suggestions your coauthors should be able to accept or reject. Save the manuscript and bibliography.
 3. **Check for newer Word edits.** Ask coauthors to pause editing, save and close the document. Close it in Word on your own computer too, because Word on Windows locks a document while it's open. Wait for sync. If anyone changed it, import the linked file under a fresh name and [compare it with the draft you shared](review.md#bring-back-a-reviewers-copy). Bring the changes you want into `paper.md`. Export rebuilds the body from Markdown and can overwrite changes that exist only in Word.
-4. **Update the shared copy.** Save a snapshot of the Markdown you're sending. From `paper.md`, choose **Export → Export to Word → Replace Target**. Wait for OneDrive to finish, then open the existing sharing link and verify your edit before inviting coauthors back in.
+4. **Update the shared copy.** Save a snapshot of the Markdown you're sending. From `paper.md`, choose **Export → Export to Word → Replace Target**. This gives the shared copy the default styles and what your YAML block sets. To keep fonts, headers or page numbers set in Word, choose **Export to Word with Template** instead and pick the linked `paper.docx`. Wait for OneDrive to finish, then open the existing sharing link and verify your edit before inviting coauthors back in.
 
 ### Which export option should I choose?
 
@@ -81,6 +81,8 @@ manuscript-markdown paper.md --replace-target
 ```
 
 The [CLI](../cli.md#markdown-to-docx) updates the shared document without prompting, even outside the workspace. If the link is missing or broken, the command stops. **Avoid `--force` here.** It replaces the link with a local file and leaves the shared copy unchanged.
+
+To keep fonts, headers or page numbers set in the shared copy, add `--template paper.docx`.
 
 ## If the shared file stops updating
 

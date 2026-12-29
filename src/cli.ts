@@ -159,7 +159,6 @@ export interface CliOptions {
   citationKeyFormat: 'authorYearTitle' | 'authorYear' | 'numeric';
   bibPath?: string;
   templatePath?: string;
-  noTemplate: boolean;
   authorName?: string;
   installCsl?: string;
   cslCacheDir: string;
@@ -203,7 +202,6 @@ export function parseArgs(argv: string[]): CliOptions {
     citationKeyFormat: 'authorYearTitle',
     cslCacheDir: DEFAULT_CSL_CACHE_DIR,
     tableIndent: '  ',
-    noTemplate: false,
     alwaysUseCommentIds: false,
     trackedChangeAttribution: false,
     pipeTableMaxLineWidth: 120,
@@ -268,7 +266,8 @@ export function parseArgs(argv: string[]): CliOptions {
     } else if (arg === '--template') {
       options.templatePath = requireValue('--template');
     } else if (arg === '--no-template') {
-      options.noTemplate = true;
+      // Kept for scripts from when export took the styles of the .docx it
+      // replaced, which this turned off
     } else if (arg === '--author') {
       options.authorName = requireValue('--author');
     } else if (arg === '--install-csl') {
@@ -380,8 +379,7 @@ Options:
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --root <folder>                 Also let the paper use files in this folder, outside its project (repeatable)
-  --template <path>               Template DOCX file (MD→DOCX)
-  --no-template                   Disable auto-reuse of existing DOCX styles (MD→DOCX)
+  --template <path>               Template DOCX file, for its styles, page setup, headers and footers (MD→DOCX/PDF)
   --author <name>                 Author name (MD→DOCX, default: OS username)
   --install-csl <name>            Download a CSL style by short name without converting a document
   --csl-cache-dir <path>          CSL style cache directory
@@ -836,29 +834,22 @@ async function runMdToDocx(options: CliOptions) {
     }
   }
 
-  // Read template: explicit --template, or auto-reuse the existing .docx
-  // export would write. A PDF lays out the .docx Export to Word writes, so
-  // it reuses the .docx beside the source, as export to .docx does.
   const format = mdExportFormat(options);
   if (format !== 'docx' && options.outputPath && path.extname(options.outputPath).toLowerCase() !== '.' + format) {
     throw new Error((format === 'pdf' ? 'A PDF' : 'An HTML') + ' export needs a .' + format + ' --output path: ' + options.outputPath);
   }
-  let templateDocx: Uint8Array | undefined;
   const outPath = deriveMdToDocxPath(options.inputPath, options.outputPath, format);
   const writeExport = options.replaceTarget
     ? targetWriter(outPath, options.inputPath, format)
     : (data: Uint8Array) => writeOutputFile(outPath, data);
-  const templateCandidate = format === 'pdf' ? deriveMdToDocxPath(options.inputPath) : outPath;
+  // Only the one --template names. The .docx export replaces gives it nothing,
+  // so the same Markdown exports the same whatever's there
+  let templateDocx: Uint8Array | undefined;
   if (options.templatePath) {
     if (!fs.existsSync(options.templatePath)) {
       throw new Error(`Template file not found: ${options.templatePath}`);
     }
     templateDocx = new Uint8Array(readRegularFileSync(options.templatePath, MAX_DOCX_BYTES));
-  } else if (format !== 'html' && !options.noTemplate && fs.existsSync(templateCandidate)) {
-    // Only a regular file: the .docx beside the source can be a FIFO,
-    // whose read never ends, and its conflict check comes after
-    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate, MAX_DOCX_BYTES)); }
-    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict
   if (!options.replaceTarget) assertNoMdToDocxConflict(outPath, options.force);

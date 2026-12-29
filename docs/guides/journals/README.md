@@ -54,7 +54,7 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 
 [Try a numbered figure and table together](figures-and-tables.md#try-a-figure-and-a-table) or [bring in a spreadsheet](figures-and-tables.md#bring-in-results-from-another-file).
 
-**Use the journal’s rules first.** Each starter identifies the settings that come from the journal. The other sizes, fonts and weights are editable drafting choices. Inspect a fresh Word export, especially if you usually reuse an existing DOCX as a template.
+**Use the journal’s rules first.** Each starter identifies the settings that come from the journal. The other sizes, fonts and weights are editable drafting choices. Inspect a fresh Word export, especially if you use a template.
 
 | What you want to change | Where to change it |
 | --- | --- |
