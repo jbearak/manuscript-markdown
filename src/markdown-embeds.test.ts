@@ -161,7 +161,7 @@ describe('section boundaries', () => {
     expect(doc.preview(source)).not.toContain('<hr>');
     const result = await convertDocx((await doc.export(source)).docx);
     expect(result.markdown).toBe(source);
-    expect(result.markdownFiles?.get('part.md')).toBe(text.includes('---') ? text.trimEnd() + '\n' : '');
+    expect(result.markdownFiles?.get('part.md')).toBe(text);
   });
 
   test.each(['~~~md\nExample', '<pre>\nExample', '<!-- An unfinished comment'])('an unfinished block ends with its own file: %s', async text => {

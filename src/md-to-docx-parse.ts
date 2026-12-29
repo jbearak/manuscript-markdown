@@ -72,6 +72,8 @@ export interface MdToken {
   sourceRange?: [number, number]; // lines [start, end) of the text parseMd parses that the token came from
   splitPart?: true;         // one of the blocks parseMd split a block of the Markdown into, which share its lines (see criticBlockSegment)
   droppedRange?: [number, number]; // lines of the blocks next to it its quote dropped (see blockquote_open)
+  itemLine?: number;       // for list items: the line of its marker, where its text starts on another
+  underlined?: true;       // for headings, and text of one in a list item or quote: over an underline, which its range has
   itemDropped?: Array<[number, number]>; // for list items: the lines of each block the item dropped (see extractListItems)
   blockquoteSpacing?: BlockquoteSpacing; // on a quote group's first token (see annotateBlockquoteSpacing)
   startNumber?: number;     // for ordered lists: first item's start number (when ≠ 1)
@@ -146,6 +148,7 @@ export interface MdTableCell {
 }
 export interface MdTableRow {
   cells: MdTableCell[];     // each cell has runs + optional span info
+  layout?: BlockLayout;     // how the source lays it out (see MdToken.layout)
   header: boolean;
 }
 
@@ -2030,7 +2033,7 @@ function annotateBlockquoteSpacing(tokens: MdToken[], toSource: LineMap, sourceL
     // A comment body on the marker line shows nothing, and import writes it
     // below. Nor does a paragraph of spaces alone, which import drops (see
     // annotateBlankAlertLeads)
-    if (alertMarker) spacing.alertInline = withoutCommentBodies(alertMarker[2]).trim().length > 0;
+    if (alertMarker) spacing.alertInline = !/^\s*\\?$/.test(withoutCommentBodies(alertMarker[2]));
     // A marker the alert's first paragraph is none of the text of, or one of
     // spaces alone (see annotateBlankAlertLeads)
     if (alertMarker && group.first.alertLead && group.first.alertHasBodyParagraph && group.first.runs.length === 0) spacing.alertAlone = true;
@@ -2640,6 +2643,16 @@ function takeHeadingLabel(heading: MdToken, markdown: string): void {
   if (text?.type === 'text') text.text = text.text.trimEnd();
 }
 
+const LABELS = new WeakMap<Record<string, unknown>, string[]>();
+/** The labels of the document's `linkDefinitions` and a note's `own`, the
+ *  same array where it has none */
+function labelsOf(linkDefinitions: Record<string, unknown> = {}, own: Record<string, unknown> = {}): string[] {
+  if (Object.keys(own).length > 0) return Object.keys({ ...linkDefinitions, ...own });
+  let labels = LABELS.get(linkDefinitions);
+  if (!labels) LABELS.set(linkDefinitions, labels = Object.keys(linkDefinitions));
+  return labels;
+}
+
 /** The lines a link's definition is on, up to the one after it, and its label */
 export type LinkDefinitionLines = [start: number, end: number, label: string];
 
@@ -2786,7 +2799,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   }
 
   const sourceLine = (line: number) => toSource[Math.min(line, toSource.length - 1)];
-  source?.onBlocks?.(result, spacingLines, sourceLine, (env.definitions ?? []).map(([start, end, label]) => [sourceLine(start), sourceLine(end - 1) + 1, label]), Object.keys({ ...linkDefinitions, ...env.references }));
+  source?.onBlocks?.(result, spacingLines, sourceLine, (env.definitions ?? []).map(([start, end, label]) => [sourceLine(start), sourceLine(end - 1) + 1, label]), labelsOf(linkDefinitions, env.references));
   applyTableDirectives(result, warnings);
 
   // Pre-scan: warn on unclosed/orphaned/nested/crossed orientation directives with line numbers.
@@ -3424,6 +3437,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         result.push({
           type: 'heading',
           level: parseInt(token.tag.slice(1)),
+          ...(token.markup[0] !== '#' ? { underlined: true } : {}),
           runs: convertInlineTokens(tokens.slice(i + 1, headingClose))
         });
         i = headingClose + 1;
@@ -4419,6 +4433,7 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
       // The item's own lines: its first paragraph's, or else its marker line
       const itemMap = tokens[i].map;
       let itemRange: [number, number] | undefined = itemMap ? [itemMap[0], itemMap[0] + 1] : undefined;
+      let itemUnderlined = false;
       // The lines of the blocks the item drops, which Word gets nothing of,
       // so the blank lines around one are those of the blocks beside it
       // (see annotateBlockquoteSpacing). But not the item's marker line, as
@@ -4442,11 +4457,13 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
           }
           const paragraphClose = findClosingToken(itemTokens, j, heading ? 'heading_close' : 'paragraph_close');
           const paragraphMap = itemTokens[j].map;
+          const underlined = heading && itemTokens[j].markup[0] !== '#';
           // The item's own text only where nothing came before it, as a
           // quote or sublist does in - > a, whose text after went before it
           if (!foundFirstParagraph && childSegments.length === 0) {
             runs = processInlineChildren(itemTokens.slice(j + 1, paragraphClose));
             foundFirstParagraph = true;
+            itemUnderlined = underlined;
             if (paragraphMap) itemRange = [paragraphMap[0], paragraphMap[1]];
           } else {
             childSegments.push({
@@ -4455,6 +4472,7 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
               items: [{
                 type: 'paragraph',
                 ...(paragraphMap ? { sourceRange: [paragraphMap[0], paragraphMap[1]] as [number, number] } : {}),
+                ...(underlined ? { underlined } : {}),
                 runs: processInlineChildren(itemTokens.slice(j + 1, paragraphClose)),
                 listContinuation: {
                   type: continuationType,
@@ -4596,6 +4614,8 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
         ...(authoredBulletMarker ? { bulletMarker: authoredBulletMarker } : {}),
         ...(blankLineBefore ? { blankLineBefore } : {}),
         ...(dropped.length > 0 ? { itemDropped: dropped } : {}),
+        ...(itemMap && itemRange![0] > itemMap[0] ? { itemLine: itemMap[0] } : {}),
+        ...(itemUnderlined ? { underlined: true } : {}),
       };
       // Attach startNumber only to the first item of an ordered list with start ≠ 1
       if (items.length === 0 && startNumber !== undefined && startNumber !== 1) {

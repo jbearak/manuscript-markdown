@@ -62,15 +62,33 @@ describe('a paper comes back from Word as it was', () => {
     expect(await changed(fc.sample(randomPaper, { numRuns: 400, seed: 20261229 }))).toEqual([]);
   }, 60_000);
 
+  /** `paper`, and `section` it includes, as they come back */
+  async function withSection(paper: string, section: string): Promise<[string, string | undefined]> {
+    const reads: EmbedResolver = { resolveRelative: (from, path) => join(from, '..', path).replace(/\\/g, '/'), readFile: path => path === '/paper/parts/section.md' ? new TextEncoder().encode(section) : embedResolver.readFile(path) };
+    const { docx } = await convertMdToDocx(paper, { documentPath: '/paper/paper.md', sourceDir: '/paper', embedResolver: reads, bibtex, authorName: 'Ann', file: paper });
+    const { markdown, markdownFiles } = await convertDocx(docx);
+    return [markdown, markdownFiles?.get('parts/section.md')];
+  }
+  const include = '{{< include parts/section.md >}}';
+
   it('random papers as a section of another', async () => {
-    const paper = 'One.\n\n{{< include parts/section.md >}}\n\nTwo.\n';
-    for (const section of fc.sample(randomPaper, { numRuns: 150, seed: 20261230 })) {
-      const reads: EmbedResolver = { resolveRelative: (from, path) => join(from, '..', path).replace(/\\/g, '/'), readFile: path => path === '/paper/parts/section.md' ? new TextEncoder().encode(section) : embedResolver.readFile(path) };
-      const { docx } = await convertMdToDocx(paper, { documentPath: '/paper/paper.md', sourceDir: '/paper', embedResolver: reads, bibtex, authorName: 'Ann', file: paper });
-      const { markdown, markdownFiles } = await convertDocx(docx);
-      expect([markdown, markdownFiles?.get('parts/section.md')]).toEqual([paper, section]);
-    }
+    const paper = 'One.\n\n' + include + '\n\nTwo.\n';
+    for (const section of fc.sample(randomPaper, { numRuns: 150, seed: 20261230 })) expect(await withSection(paper, section)).toEqual([paper, section]);
   }, 60_000);
+
+  it.each([
+    ['a list before a section that starts with one', '- a\n- b\n\n' + include + '\n', '- c\n- d\n'],
+    ['a numbered list on both sides of a section', '1. a\n2. b\n\n' + include + '\n\n3. e\n4. f\n', '3. c\n4. d\n'],
+    ['a numbered list that starts again in a section', '1. a\n2. b\n\n' + include + '\n\n1. e\n', '1. c\n2. d'],
+    ['a section between blank lines', 'One.\n\n\n' + include + '\n\n\nTwo.\n', '\n\nText __b__.\n\n\n'],
+    ['a section of a table without outer |', include + '\n', 'a|b\n-|-\n1|2\n'],
+    ['a section of a picture by its label', include + '\n', 'See ![Alt][pic].\n\n[pic]: figures/a.png "Title"\n'],
+    ['a section of only a comment', 'One.\n\n' + include + '\n\nTwo.\n', '<!-- nothing yet -->\n'],
+    ['a section of only frontmatter', 'One.\n\n' + include + '\n\nTwo.\n', '---\ntitle: Later\n---\n'],
+    ['a section of notes', 'A[^a].\n\n' + include + '\n\n[^a]: Of _a_.\n', 'B[^b].\n\n[^b]:  Of *b*.\n'],
+  ])('%s', async (_name, paper, section) => {
+    expect(await withSection(paper, section)).toEqual([paper, section]);
+  });
 
   it('again after another trip, with the same Word file', async () => {
     const [paper] = fc.sample(randomPaper, { numRuns: 1, seed: 7 });
@@ -84,12 +102,13 @@ describe('a paper comes back from Word as it was', () => {
 describe('a paper that doesn\'t come back as it was yet', () => {
   it.each([
     ['a definition of a link to a data: URL', 'See [a][b].\n\n[b]: data:image/png;base64,AAAA'],
-    ['a row\'s cells past its header\'s, in some', '| a | b |\n|---|---|\n| `a | b` | c | d | e\n| x | y |'],
     ['the spaces before a cell\'s text in a grid table', '+-----+\n|  a  |\n+=====+\n| b   |\n+-----+'],
+    ['a link that goes nowhere', 'See [Smith]().'],
     ['a comment on no text, in some', 'a {#1>>c<<} b'],
     ['an equation of its own line in a heading', '# A $$x$$'],
     ['a \\ before the < of a URL in < and >', 'x \\<https://e.com>'],
-    ['a list item that starts with an empty list', '- a\n  -\n- b'],
+    ['an alert\'s marker over an underline, which makes it a heading\'s text', '> [!NOTE]\n> a\n> ---\n> b'],
+    ['a line of = after a quote\'s list item', '> - a\n> ==='],
     ['a comment between two of a table\'s directives', '<!-- table-font-size: 9 -->\n<!-- a -->\n<!-- table-digits: 2 -->\n| a |\n|---|\n| b |'],
     ['a line of an HTML block of a picture', '<img src="a.png"/>\n</details>'],
     ['a script in emphasis next to one that isn\'t', '_e_<sup>_i_ t</sup>'],
@@ -195,6 +214,62 @@ describe('an edit in Word changes only what was edited', () => {
     expect(await back(await edited(await toWord(before), xml => xml.replace(/<m:oMath>.*?<\/m:oMath>/s, '')))).toBe(after);
   });
 
+  /** The paragraphs and tables of a body, for an edit of whole ones */
+  type Blocks = string[];
+  async function editedBlocks(docx: Uint8Array, change: (blocks: Blocks) => void): Promise<Uint8Array> {
+    return edited(docx, xml => {
+      const start = xml.indexOf('<w:body>') + '<w:body>'.length, end = xml.lastIndexOf('<w:sectPr');
+      const blocks = xml.slice(start, end).match(/<w:p [^>]*\/>|<w:p[ >].*?<\/w:p>|<w:tbl>.*?<\/w:tbl>/gs) ?? [];
+      const before = blocks.join('');
+      change(blocks);
+      expect(blocks.join('')).not.toBe(before);
+      return xml.slice(0, start) + blocks.join('') + xml.slice(end);
+    });
+  }
+  const START = /^<w:p [^>]*>(?:<w:pPr>.*?<\/w:pPr>)?/s;
+  const run = (text: string) => '<w:r><w:t xml:space="preserve">' + text + '</w:t></w:r>';
+  const remove = (n: number) => (blocks: Blocks) => { blocks.splice(n, 1); };
+  const swap = (n: number) => (blocks: Blocks) => { [blocks[n], blocks[n + 1]] = [blocks[n + 1], blocks[n]]; };
+  /** Delete at the end of a paragraph */
+  const join = (n: number) => (blocks: Blocks) => { blocks.splice(n, 2, blocks[n].replace(/<\/w:p>$/, '') + blocks[n + 1].replace(START, '')); };
+  /** Enter at the end of a paragraph, and text. Word copies no bookmark. */
+  const addAfter = (n: number, text: string) => (blocks: Blocks) => { blocks.splice(n + 1, 0, START.exec(blocks[n])![0] + run(text) + '</w:p>'); };
+  const rows = (change: (rows: string[]) => void) => (blocks: Blocks) => {
+    const n = blocks.findIndex(block => block.startsWith('<w:tbl>')), own = blocks[n].match(/<w:tr[ >].*?<\/w:tr>/gs)!, at = blocks[n].indexOf(own[0]);
+    const end = blocks[n].slice(blocks[n].lastIndexOf('</w:tr>') + '</w:tr>'.length);
+    change(own);
+    blocks[n] = blocks[n].slice(0, at) + own.join('') + end;
+  };
+  const copyOf = (row: string, text: string) => row.replace(/<w:bookmark\w+ [^>]*>/g, '').replace(/<w:t[ >][^<]*<\/w:t>/g, '<w:t>' + text + '</w:t>');
+
+  it.each<[string, string, (blocks: Blocks) => void, string]>([
+    ['the first of three paragraphs deleted', 'One\n\n\nTwo __b__\n\nThree\n', remove(0), 'Two __b__\n\nThree\n'],
+    ['the middle one deleted', 'One\n\n\nTwo\n\nThree\n', remove(1), 'One\n\nThree\n'],
+    ['the last one deleted', 'One\n\nTwo\n\n\nThree', remove(2), 'One\n\nTwo'],
+    ['a list between texts deleted', 'One\n* a\n\nTwo\n', remove(1), 'One\n\nTwo\n'],
+    ['a rule deleted', 'One\n\n***\n\nTwo\n', remove(1), 'One\n\nTwo\n'],
+    ['paragraphs swapped', 'One __a__\n\nTwo\\* *b*\n', swap(0), 'Two\\* *b*\n\nOne __a__\n'],
+    ['the paragraph after a heading over = joined to it', 'Title\n=====\n\nText __b__.\n', join(0), 'TitleText __b__.\n=====\n'],
+    ['the paragraph after a closed heading joined to it', '## Title ##\n\nText __b__.\n', join(0), '## TitleText __b__. ##\n'],
+    ['two paragraphs joined', 'One\ntwo\\*\n\nthree __four__\nfive\n', join(0), 'One\ntwo\\*three __four__\nfive\n'],
+    ['an equation\'s paragraph joined to the one before', 'A:\n\n$x$ is __b__\n', join(0), 'A:$x$ is __b__\n'],
+    ['a row deleted', '|a|b|\n|-|-|\n|c|d|\n| e | f |\n', rows(own => own.splice(1, 1)), '|a|b|\n|-|-|\n| e | f |\n'],
+    ['a row added', '|a|b|\n|-|-|\n|c|d|\n|e|f|\n', rows(own => own.splice(2, 0, copyOf(own[1], 'new'))), '|a|b|\n|-|-|\n|c|d|\n|new|new|\n|e|f|\n'],
+    ['the first row of an HTML table deleted', '<table>\n<tr><td>a</td></tr>\n<tr><td>b</td></tr>\n</table>\n', rows(own => own.splice(0, 1)), '<table>\n<tr><td>b</td></tr>\n</table>\n'],
+    ['a block of code deleted', 'One\n\n~~~r\na\nb\n~~~\n\nTwo\n', blocks => { blocks.splice(1, 3); }, 'One\n\nTwo\n'],
+    ['the first line of code deleted', '~~~r\na\nb\nc\n~~~\n\nTwo\n', remove(0), '~~~r\nb\nc\n~~~\n\nTwo\n'],
+    ['the last line of code deleted', '~~~r\na\nb\nc\n~~~\n\nTwo\n', remove(2), '~~~r\na\nb\n~~~\n\nTwo\n'],
+    ['an item added to a list with tabs', '-\ta\n-\tb\n\nText\n', addAfter(0, 'new'), '-\ta\n-\tnew\n-\tb\n\nText\n'],
+    ['an item added at the end of a list', '* a\n* b\n\nText\n', addAfter(1, 'new'), '* a\n* b\n* new\n\nText\n'],
+    ['the first item deleted', '3) a\n4) b\n5) c\n', remove(0), '3) b\n4) c\n'],
+    ['text typed in an item of only code', '-     x <- 1\n- b\n', blocks => { blocks[0] = blocks[0].replace('</w:p>', run('typed') + '</w:p>'); }, '- typed\n\n      x <- 1\n- b\n'],
+    ['the paragraph with a note\'s reference deleted', 'A[^n] b.\n\nGone[^m].\n\n[^n]: Note.\n[^m]: M.\n\nC.\n', remove(1), 'A[^n] b.\n\n[^n]: Note.\n\nC.\n'],
+    ['the paragraph before a note\'s definition deleted', 'A[^n] b.\n\nGone.\n\n[^n]: Note.\n\nC.\n', remove(1), 'A[^n] b.\n\n[^n]: Note.\n\nC.\n'],
+    ['a quote swapped with text', 'One.\n\n>a\n>b\n\nTwo.\n', blocks => { blocks.splice(4, 0, ...blocks.splice(0, 1)); }, '>a\n>b\n\nOne.\n\nTwo.\n'],
+  ])('%s', async (_name, before, edit, after) => {
+    expect(await back(await editedBlocks(await toWord(before), edit))).toBe(after);
+  });
+
   // Whatever goes, import reads what's left, with no mark of its own in it
   it('parts of a random paper deleted', async () => {
     const parts = /<w:r>(?:(?!<\/w:r>).)*<\/w:r>|<m:oMath>(?:(?!<\/m:oMath>).)*<\/m:oMath>|<w:p [^>]*>(?:(?!<\/w:p>|<w:p[ >]).)*<\/w:p>(?!<\/w:tc>)|<w:tr>(?:(?!<\/w:tr>).)*<\/w:tr>/gs;
@@ -256,26 +331,32 @@ describe('how a Word file says a paper is laid out', () => {
     ['holding text for a line\'s end', '{&quot;blocks&quot;:[{&quot;after&quot;:&quot; injected&quot;}]}'],
     ['holding text for the end', '{&quot;blocks&quot;:[],&quot;end&quot;:&quot;\\n\\nInjected&quot;}'],
     ['holding another character', '{&quot;blocks&quot;:[{&quot;characters&quot;:[[&quot;*&quot;,&quot;Injected&quot;,[0]]]}]}'],
+    ['of no emphasis', '{&quot;blocks&quot;:[],&quot;emphasis&quot;:null}'],
+    ['of another bullet', '{&quot;blocks&quot;:[],&quot;bullet&quot;:&quot;Injected&quot;}'],
+    ['of a row of no cells', '{&quot;blocks&quot;:[{&quot;row&quot;:null}]}'],
+    ['of a table of no rule', '{&quot;blocks&quot;:[{&quot;table&quot;:{}}]}'],
   ])('is left out where it\'s %s', async (_name, json) => {
     const came = await back(await edited(await toWord(paper), xml => xml.replace(LAYOUT, (_all, open: string, _json, close: string) => open + json + close), 'docProps/custom.xml'));
     expect(came).toBe(usual);
   });
 
-  it('is read in time in line with a paper\'s length', async () => {
-    const block = 'Text __of__ a\nparagraph\\* with [a link][s], `code`, ==a highlight==, $x$ and {++a change++}.\n\n\n* a\n* b\n\n|a|b|\n|--|--|\n|c|d|\n\n';
-    const of = async (n: number) => toWord(block.repeat(n) + '[s]: https://e.com\n');
-    const [short, long] = [await of(60), await of(480)];
-    const time = async (docx: Uint8Array) => {
+  it.each([['is written', false], ['is read', true]])('%s in time in line with a paper\'s length', async (_name, reads) => {
+    const block = 'Text __of__ a\nparagraph\\* with [a link][s], `code`, ==a highlight==, $x$ and {++a change++}.[^s]\n\n\n* a\n* b\n\n|a|b|\n|--|--|\n|c|d|\n\n';
+    // Each with a link and a note of its own
+    const of = (n: number) => Array.from({ length: n }, (_, k) => block.replace('[s]', '[s' + k + ']').replace('[^s]', '[^' + k + ']')).join('')
+      + Array.from({ length: n }, (_, k) => '[s' + k + ']: https://e.com/' + k + '\n').join('') + '\n' + Array.from({ length: n }, (_, k) => '[^' + k + ']: Of __[it][s' + k + ']__.\n').join('');
+    const time = async (n: number) => {
+      const paper = of(n), docx = await toWord(paper);
       let best = Infinity;
       for (let k = 0; k < 3; k++) {
         const start = performance.now();
-        await back(docx);
+        await (reads ? back(docx) : toWord(paper));
         best = Math.min(best, performance.now() - start);
       }
       return best;
     };
     // 8 times as long takes some 8 times as long, and 64 if it's quadratic
-    const [first, second] = [await time(short), await time(long)];
+    const [first, second] = [await time(60), await time(480)];
     expect(second).toBeLessThan(first * 24 + 200);
   }, 60_000);
 });

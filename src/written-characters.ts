@@ -27,8 +27,9 @@ export function isWrittenCharacters(read: unknown): read is WrittenCharacters {
   });
 }
 
-/** One of the characters of Markdown, where it is and as it's written */
-interface Character { at: number; written: string; character: string }
+/** One of the characters of Markdown, where it is and as it's written, and
+ *  the `rest` of what a reference to more than one is, as &fjlig; to f and j */
+interface Character { at: number; written: string; character: string; rest: string }
 
 const ESCAPE_OR_REFERENCE_AT = /\\([!-/:-@[-`{-~])|&(?:#[xX][a-fA-F0-9]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,31});/y;
 const CODE_OR_MATH_AT = /(`+)(?!`)[^]*?(?<!`)\1(?!`)|(\${1,2})(?!\$)(?:\\[^]|[^$\\])+\2/y;
@@ -57,7 +58,7 @@ export function* charactersOf(markdown: string, isVerbatim: (text: string) => bo
       at = delimiter - 1;
       continue;
     }
-    const c = markdown[at];
+    const c = String.fromCodePoint(markdown.codePointAt(at)!);
     if (c === '`' || c === '$') {
       CODE_OR_MATH_AT.lastIndex = at;
       const text = CODE_OR_MATH_AT.exec(markdown)?.[0];
@@ -82,14 +83,17 @@ export function* charactersOf(markdown: string, isVerbatim: (text: string) => bo
         continue;
       }
     }
-    let written = c, character = c;
+    let written = c, character = c, rest = '';
     if (c === '\\' || c === '&') {
       ESCAPE_OR_REFERENCE_AT.lastIndex = at;
       const match = ESCAPE_OR_REFERENCE_AT.exec(markdown);
       const read = match && (match[1] ?? decodeHTML(match[0]));
-      if (match && read !== match[0]) [written, character] = [match[0], read!];
+      if (match && read !== match[0]) {
+        [character, rest] = [String.fromCodePoint(read!.codePointAt(0)!), read!.replace(/^./su, '')];
+        written = match[0];
+      }
     }
-    yield { at, written, character };
+    yield { at, written, character, rest };
     at += written.length - 1;
   }
 }
@@ -119,9 +123,10 @@ export function writtenCharacters(texts: readonly string[]): WrittenCharacters |
       for (const c of text.replace(/\{[#/][^\s{}>]+\}/g, '')) seen.set(c, (seen.get(c) ?? 0) + 1);
       continue;
     }
-    for (const { written, character } of charactersOf(text, inlineReading(text).isVerbatim, delimitersIn(text))) {
+    for (const { written, character, rest } of charactersOf(text, inlineReading(text).isVerbatim, delimitersIn(text))) {
       const nth = seen.get(character) ?? 0;
       seen.set(character, nth + 1);
+      for (const c of rest) seen.set(c, (seen.get(c) ?? 0) + 1);
       if (written === character) continue;
       let entry = found.get(written);
       if (!entry) found.set(written, entry = [character, written, []]);
@@ -167,7 +172,7 @@ export function characterWriter(paper: WrittenCharacters | undefined, startsBloc
     for (const nth of at) own.set(nth, written);
   }
   return (markdown, ends = false) => {
-    if (papers.size === 0 && !(known ? /\\[*_`[\]\\${}=~\-+#<>.)@|:]|&[#a-z]/i : /\\[*_`[\]\\]/).test(markdown)) return markdown;
+    if (papers.size === 0 && !(known ? /\\[*_`[\]\\${}=~\-+#<>.)@|:&]|&[#a-z]/i : /\\[*_`[\]\\]/).test(markdown)) return markdown;
     const { read, isVerbatim } = inlineReading(markdown);
     const changes: Change[] = [];
     let start = 0, leads = true, readTo = 0;
@@ -177,14 +182,18 @@ export function characterWriter(paper: WrittenCharacters | undefined, startsBloc
     // fence of no equation
     let hasLoneFence: boolean | undefined;
     const beginsNone = (at: number): boolean => known && markdown.startsWith('\\\\begin{', at) && (isInSpan(at) || !markdown.includes('end{', at) || (hasLoneFence ??= holdsLoneFence(markdown)));
-    for (const { at, written, character } of charactersOf(markdown, isVerbatim, papers.size > 0 ? delimitersIn(markdown) : undefined)) {
+    for (const { at, written, character, rest } of charactersOf(markdown, isVerbatim, papers.size > 0 ? delimitersIn(markdown) : undefined)) {
       const nth = seen.get(character) ?? 0;
       seen.set(character, nth + 1);
+      for (const c of rest) seen.set(c, (seen.get(c) ?? 0) + 1);
       const own = papers.get(character);
       // How the paper writes it, or with no backslash
-      const to = own ? own.get(nth) ?? character : written[0] === '\\' && ((known ? '*_`[]${}=~-+#<>.)@|:' : '*_`[]').includes(character)
+      const to = own ? own.get(nth) ?? character : written[0] === '\\' && ((known ? '*_`[]${}=~-+#<>.)@|:&' : '*_`[]').includes(character)
         || character === '\\' && (ends && at + 2 === markdown.length || beginsNone(at))) || known && written[0] === '&' && /^[^ \t\r\n]$/.test(character) ? character : written;
       if (to === written) continue;
+      // One to more than one character, where they're all there
+      const more = own?.has(nth) && to[0] === '&' ? decodeHTML(to).slice(character.length) : '';
+      if (more && (written !== character || !markdown.startsWith(more, at + written.length))) continue;
       if (to === character) {
         // Whether only a number is before it on its line, read on from the last one
         for (; readTo < at; readTo++) {
@@ -195,7 +204,7 @@ export function characterWriter(paper: WrittenCharacters | undefined, startsBloc
         const line = !leads ? '' : before + character + /^[^\n\v]*/.exec(markdown.slice(at + written.length))![0].replace(/\\([*_`[\]])/g, '$1');
         if (/^\d*$/.test(before) && (TABLE_RULE.test(line) ? start > 0 && cellsOn(line) === cellsOn(/[^\n\v]*$/.exec(markdown.slice(0, start - 1))![0]) : !isInSpan(at) && !beginsNone(at) && startsBlock(line, start > 0))) continue;
       }
-      changes.push({ at, length: written.length, to, kind: !own && '*_'.includes(character) && standsAlone(markdown, at, character) ? 'alone' : character === ']' ? '[' : character });
+      changes.push({ at, length: written.length + more.length, to, kind: !own && '*_'.includes(character) && standsAlone(markdown, at, character) ? 'alone' : character === ']' ? '[' : character });
     }
     if (changes.length === 0) return markdown;
     // All at once, or else each kind of them that changes nothing

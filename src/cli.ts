@@ -452,6 +452,12 @@ export function assertNoDocxToMdConflicts(
   }
 }
 
+/** Whether `file` is in `folder` or a folder in it */
+function isBelow(file: string, folder: string): boolean {
+  const from = path.relative(folder, file);
+  return !!from && from.split(path.sep)[0] !== '..' && !path.isAbsolute(from);
+}
+
 function cliProject(roots: readonly string[]) {
   const folders = [...workingFolder(), ...roots];
   return projectFiles(() => folders, 'To use it, pass --root with a folder it is in.');
@@ -676,7 +682,10 @@ async function runDocxToMd(options: CliOptions) {
   const paperBib = named === null ? undefined : bibliographyCandidatePaths(named, path.dirname(mdPath)).find(file =>
     !isForeignNetworkPath(file, mdPath) && project.has(file, path.resolve(mdPath)) && !isSymlinkSync(file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile());
   const paperBibtex = paperBib && readBibIfRegular(paperBib, bytes => bibliographyTextToMerge(bytes, paperBib));
-  const bibPath = paperBib && options.force ? paperBib : ownBibPath;
+  // Or where it has none, by the name the paper gives it, below the .md
+  const newBib = named === null || paperBib || fs.existsSync(ownBibPath) ? undefined : bibliographyCandidatePaths(named, path.dirname(mdPath)).find(file =>
+    isBelow(file, path.dirname(mdPath)) && project.has(file, path.resolve(mdPath)) && !fs.lstatSync(file, { throwIfNoEntry: false }));
+  const bibPath = paperBib && options.force ? paperBib : newBib ?? ownBibPath;
 
   // When --force is set and a .bib already exists, read it so Layer 3
   // can preserve uncited entries and original ordering during overwrite.
@@ -711,6 +720,7 @@ async function runDocxToMd(options: CliOptions) {
   for (const file of written) console.log(file);
 
   if (bibtex) {
+    if (newBib) fs.mkdirSync(path.dirname(bibPath), { recursive: true });
     writeOutputFile(bibPath, bibtex);
     console.log(bibPath);
   }

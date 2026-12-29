@@ -16,14 +16,20 @@ const FORMATS: Record<string, string> = { b: 'strong', i: 'em', del: 's', strike
 // The labels of the links' definitions a paper has, while it's read or
 // written, each with an address that's only its own
 let references: Record<string, { href: string; title: string }> = {};
+let hasReferences = false;
+const REFERENCES = new WeakMap<Iterable<string>, typeof references>();
 // And those of its notes, where they're known: [^1] for another is text
-let notes: Set<string> | undefined;
+let notes: ReadonlySet<string> | undefined;
 
 /** Reads the inline Markdown after as of a paper with definitions of links
  *  by `labels`, which [label] is a link to, and of notes by `noteLabels` */
-export function readWithDefinitions(labels: Iterable<string>, noteLabels?: Iterable<string>): void {
-  notes = noteLabels && new Set(noteLabels);
-  references = Object.fromEntries(Array.from(labels, label => [label, { href: '#' + label, title: '' }]));
+export function readWithDefinitions(labels: Iterable<string>, noteLabels?: ReadonlySet<string>): void {
+  notes = noteLabels;
+  // Each note is read with the paper's, which can be many
+  const known = REFERENCES.get(labels);
+  references = known ?? Object.fromEntries(Array.from(labels, label => [label, { href: '#' + label, title: '' }]));
+  if (!known) REFERENCES.set(labels, references);
+  hasReferences = !labels[Symbol.iterator]().next().done;
 }
 
 /** `tokens` with each highlight in braces that has no comment on it, as
@@ -145,6 +151,24 @@ export function inlineReading(markdown: string): { read: string; isVerbatim: (te
   };
   const read = JSON.stringify(inlineOf(placeRevisionHeaders(markdown).replace(/\v/g, '\n')));
   return { read, isVerbatim: text => verbatim.has(text.replace(/^(`+|\$+)([^]*)\1$/, '$2').replace(/[\n\v]/g, ' ').trim()) };
+}
+
+/** `markdown`, a paragraph's as import wrote it, where each link says where
+ *  it goes (see referenceByText), with a backslash before each other [ that
+ *  a definition of the paper's makes a link, as [1] is with [1]: there */
+export function withoutLinksByText(markdown: string): string {
+  if (!markdown.includes('[') || !hasReferences) return markdown;
+  const text: number[] = [];
+  visitInline(markdown, (token, [start]) => {
+    const { tail, definition, reference } = (token.meta ?? {}) as { tail?: string; definition?: string; reference?: string };
+    // A picture's reference too, as text after a !
+    if (definition !== undefined && reference !== undefined && !reference.includes('\f')) text.push(start + 1);
+    if (token.type !== 'link_open' || definition === undefined || tail === undefined || tail.includes('\f')) return;
+    text.push(start);
+    // And one a label after it would be in turn
+    if (tail) text.push(markdown.indexOf(']' + tail, start) + 1);
+  });
+  return text.reverse().reduce((out, at) => out.slice(0, at) + '\\' + out.slice(at), markdown);
 }
 
 /** Calls `visit` with each token of inline Markdown that says where it is,

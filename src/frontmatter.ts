@@ -1269,7 +1269,8 @@ function readFrontmatterLayout(markdown: string, asWritten: boolean, changesNoth
   if (!range) return undefined;
   const lines = normalizeNewlines(markdown.slice(range.yamlStart, range.closingStart)).slice(0, -1).split('\n');
   const entries = topLevelEntries(lines);
-  if (!entries) return undefined;
+  // Comments alone, or lines export reads nothing from
+  if (!entries?.length) return lines.some(line => !isBlankLine(line)) && !lines.some(line => line.includes(':') && line.trimStart()[0] !== '#') ? [{ text: lines.join('\n') }] : undefined;
   const layout: FrontmatterLayout = [];
   const named = new Set<string>();
   let unused = false;

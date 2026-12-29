@@ -277,6 +277,7 @@ const image: RuleInline = (state, silent) => {
     const children: Token[] = [];
     md.inline.parse(content, md, state.env, children);
     const token = state.push('image', 'img', 0);
+    token.at = [pos, target.end];
     // Its alt is its children's text, once they're written (see renderer.ts)
     token.attrs = [['src', target.href], ['alt', '']];
     if (target.title) token.attrs.push(['title', target.title]);

@@ -2,8 +2,8 @@
 // as [Guide], which names its definition, and **https://e.com**, which is
 // its own address. Word has only the text and the address, and import writes
 // the emphasis of a link's text in its brackets, so until that's as the paper
-// has it, such a link says where it goes on its own, with spaces that say
-// what it was.
+// has it, such a link says where it goes on its own, with characters no XML
+// holds, so none of Word's, that say what it was.
 import { inlineReading } from './inline-reading';
 import { normalizeReference } from './markdown/text';
 
@@ -11,41 +11,75 @@ import { normalizeReference } from './markdown/text';
  *  definition, as [Guide] and [Guide][] do */
 export const namesByText = (tail: string): boolean => tail === '' || tail === '[]';
 
+// After a definition's label, where the text named it: a form feed, which
+// Markdown reads there as a space, two with a [] after the text, or three
+// where the paper has the label itself, to tell it from text of Word's
+const NAMED = '\f';
 /** What goes after the text of such a link, where its text in Word, as
- *  *Guide*, may not name `label` until its emphasis is around the link: the
- *  label, with spaces that say which of the two it was */
-export const referenceByText = (tail: string, label: string): string => '[' + label + (tail ? '   ' : '  ') + ']';
+ *  *Guide*, may not name `label` until its emphasis is around the link */
+export const referenceByText = (tail: string, label: string): string => '[' + label + (tail ? NAMED + NAMED : NAMED) + ']';
 
-const BY_TEXT = /\[((?:[^[\]\\]|\\[^])*)\]\[((?:[^[\]\\]|\\[^])*?)( {2,3})\](?!\()/g;
+/** What goes after the text of a link the paper has `tail` after */
+export const linkTailAsWritten = (tail: string): string => tail.startsWith('[') ? tail.slice(0, -1) + NAMED + NAMED + NAMED + ']' : tail;
+
+const BY_TEXT = /\[((?:[^[\]\\]|\\[^])*)\]\[((?:[^[\]\\\f]|\\[^])*)(\f{1,2})\]/g;
 
 /** `markdown` with each link that has a referenceByText as the paper has it,
  *  where its text names its definition */
-export const withReferencesByText = (markdown: string): string => markdown.includes('  ]')
-  ? markdown.replace(BY_TEXT, (_link, text: string, label: string, spaces: string) => '[' + text + ']' + (normalizeReference(text) !== normalizeReference(label) ? '[' + label + ']' : spaces.length > 2 ? '[]' : ''))
+export const withReferencesByText = (markdown: string): string => markdown.includes(NAMED)
+  ? markdown.replaceAll(NAMED + NAMED + NAMED + ']', ']').replace(BY_TEXT, (link, text: string, label: string, named: string, at: number, whole: string) => {
+    const names = normalizeReference(text) === normalizeReference(label), own = '[' + text + ']';
+    if (names && named.length > 1) return own + '[]';
+    // Not where it would go to what's in parentheses after it
+    return own + (names && !opensTarget(whole.slice(at + link.length)) ? '' : '[' + label + ']');
+  }).replaceAll(NAMED, '')
   : markdown;
+const opensTarget = (after: string): boolean => LINK_TARGET.test(after);
+const LINK_TARGET = /^\([ \t]*\n?[ \t]*(?:<[^<>\n]*>|(?:[^\s()<>\\]|\\[^]|\([^\s()]*\))*)(?:[ \t\n]+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*\n?[ \t]*\)/;
 
 /** What export notes for the target of a link that's its address alone,
  *  where import would write one with brackets */
 export const BARE_TARGET = '=';
 
-/** What goes after the text of such a link */
-export const bareTarget = (address: string): string => '(' + address + '  )';
+// In the title of a link that's its address alone, and of one in < and >
+const BARE = '\u0018';
+/** What goes after the text of such a link, where it's in < and >,
+ *  `bracketed`, or alone */
+export const bareTarget = (address: string, bracketed = false): string => '(' + address + ' "' + BARE + (bracketed ? '<' : '') + '")';
 
-const BARE_LINK = /\[([*_~]*)((?:[^[\]\\]|\\[^])*?)([*_~]*)\]\((<[^<>\n]*>|[^\s()<>]*) {2}\)/g;
+// eslint-disable-next-line no-control-regex
+const BARE_LINK = /\[((?:[*_~]|==|<(?:[bisu]|su[bp])>)*)((?:[^[\]\\]|\\[^])*?)((?:[*_~]|==(?:\{[a-z0-9-]+\})?|<\/(?:[bisu]|su[bp])>)*)\]\((<[^<>\n]*>|[^\s()<>]*) "\u0018(<?)"\)/g;
+// eslint-disable-next-line no-control-regex
+const BARE_TITLE = / "\u0018<?"(?=\))/g;
+/** The most times a paragraph is read to tell which of its links read alone,
+ *  where not all do */
+const MOST_READ = 40;
 
 /** `markdown` with each link that has a bareTarget as its address alone,
  *  where that reads as the link */
 export function withBareLinks(markdown: string): string {
-  if (!markdown.includes('  )')) return markdown;
-  let out = '', from = 0;
-  const { read } = inlineReading(markdown);
-  for (const match of markdown.matchAll(BARE_LINK)) {
-    const [link, open, text, close, target] = match, end = match.index + link.length;
-    const address = target.replace(/^<|>$/g, '');
-    const before = out + markdown.slice(from, match.index), after = markdown.slice(end);
-    const bare = [text.replace(/\\([!-/:-@[-`{-~])/g, '$1'), address].map(one => open + one + close).find(one => inlineReading(before + one + after).read === read);
-    out = before + (bare ?? link.slice(0, -3) + ')');
-    from = end;
-  }
-  return out + markdown.slice(from);
+  if (!markdown.includes(BARE)) return markdown;
+  const links = Array.from(markdown.matchAll(BARE_LINK), match => {
+    const [link, open, text, close, target, angle] = match, full = link.replace(BARE_TITLE, '');
+    const own = text.replace(/\\([!-/:-@[-`{-~])/g, '$1'), address = target.replace(/^<|>$/g, ''), { read } = inlineReading(full);
+    return { at: match.index, end: match.index + link.length, full, bare: [own, address].map(one => open + (angle && '<') + one + (angle && '>') + close).find(one => inlineReading(one).read === read) };
+  });
+  const written = (alone: (k: number) => boolean) => links.map(({ at, full, bare }, k) => markdown.slice(k ? links[k - 1].end : 0, at) + (alone(k) ? bare : full)).join('') + markdown.slice(links[links.length - 1]?.end ?? 0);
+  const { read } = inlineReading(written(() => false).replace(BARE_TITLE, ''));
+  const alone = new Set<number>();
+  let reads = 0;
+  // Those of `some` that read as links beside the rest, all at once, or else
+  // each half of them
+  const add = (some: number[]): void => {
+    if (some.length === 0 || reads++ === MOST_READ) return;
+    const now = new Set([...alone, ...some]);
+    if (inlineReading(written(k => now.has(k)).replace(BARE_TITLE, '')).read === read) for (const k of some) alone.add(k);
+    else if (some.length > 1) {
+      const half = some.length >> 1;
+      add(some.slice(0, half));
+      add(some.slice(half));
+    }
+  };
+  add(links.flatMap(({ bare }, k) => bare === undefined ? [] : [k]));
+  return written(k => alone.has(k)).replace(BARE_TITLE, '');
 }

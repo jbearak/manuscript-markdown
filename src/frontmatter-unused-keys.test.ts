@@ -268,8 +268,13 @@ describe('frontmatterLayout', () => {
     expect(frontmatterLayout('---\ndate: 1\nmeta:\n  font: Arial\ntitle: T\n---\n')).toEqual([{ text: 'date: 1\nmeta:\n  font: Arial' }, 'title']);
   });
 
+  it('holds comments alone, or lines of no key', () => {
+    expect(frontmatterLayout('---\n# c\n\n# d\n---\n')).toEqual([{ text: '# c\n\n# d' }]);
+    expect(frontmatterLayout('---\nDraft\n---\n')).toEqual([{ text: 'Draft' }]);
+  });
+
   it('is undefined for frontmatter of keys it reads alone, or none', () => {
-    for (const markdown of ['Body', '---\n---\n', '---\n# c\n---\n', '---\ntitle: T\n# c: x\n---\n', '---\n  title: T\n  date: 1\n---\n']) {
+    for (const markdown of ['Body', '---\n---\n', '---\ntitle: T\n# c: x\n---\n', '---\n  title: T\n  date: 1\n---\n']) {
       expect(frontmatterLayout(markdown)).toBeUndefined();
     }
   });

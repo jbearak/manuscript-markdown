@@ -111,7 +111,7 @@ const CHANGE_HEADER_AT = /\{\u0010[^\u0012]*\u0012\}/y; // eslint-disable-line n
 const usualForms = (forms: readonly string[], { italic = '*', bold = '**' }: { italic?: string; bold?: string }): string[] =>
   [...forms].sort((a, b) => ORDER.indexOf(kindOf(a)) - ORDER.indexOf(kindOf(b))).map(form => ({ italic, bold, strikethrough: '~~' })[kindOf(form) as string] ?? form);
 
-const holdsEmphasis = (text: string): boolean => /[*_~]|\[|==|\{[+-]|<[biesu]/i.test(text);
+const holdsEmphasis = (text: string): boolean => /[*_~]|\[|==|\{[+-]|<[bdiesu]/i.test(text);
 
 /** The forms of the emphasis of most of `texts` */
 export function usualEmphasis(texts: readonly string[]): UsualEmphasis | undefined {
@@ -160,8 +160,9 @@ export const isEmphasisForms = (read: unknown): read is EmphasisForms => Array.i
   && read.every(entry => Array.isArray(entry) && (entry.length === 2 || entry.length === 3 && Number.isInteger(entry[2]) && entry[1]?.length === 1)
     && Number.isInteger(entry[0]) && Array.isArray(entry[1]) && entry[1].every(form => typeof form === 'string' && FORM.test(form)));
 
-/** The characters of a text, without its delimiters and what's in code */
-const charactersIn = (text: string) => [...charactersOf(text, inlineReading(text).isVerbatim, delimitersIn(text))];
+/** The characters of a text, without its delimiters, what's in code, and
+ *  spaces and line breaks, which a line's end can have in another form */
+const charactersIn = (text: string) => [...charactersOf(text, inlineReading(text).isVerbatim, delimitersIn(text))].filter(({ written, at }) => written.trim() && !(written === '\\' && text[at + 1] === '\n'));
 
 /** Writes in a paragraph's or table's text, in turn, the emphasis the paper
  *  has in emphasis of its own kind, where it reads the same */
@@ -196,7 +197,9 @@ export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmp
     const changes: Array<Array<[number, number, string]>> = [];
     for (const group of groupsOf(markdown)) {
       const own = papers.get(count++);
-      const forms = own ?? (group.forms.some(form => form[0] === '<' && !OWN.has(kindOf(form))) ? group.forms : usualForms(group.forms, usual));
+      // A cross-reference would go on in an _ after it
+      const apart = REFERENCE_AT_END.test(markdown.slice(Math.max(group.opener[1], group.closer[0] - 3), group.closer[0]));
+      const forms = (own ?? (group.forms.some(form => form[0] === '<' && !OWN.has(kindOf(form))) ? group.forms : usualForms(group.forms, usual))).map(form => apart ? form.replaceAll('_', '*') : form);
       const kinds = (of: string[]) => of.map(kindOf).sort().join();
       if (forms.join() === group.forms.join() || kinds(forms) !== kinds(group.forms)) continue;
       const edges = forms.map((form): [string, string] => OWN.has(kindOf(form)) ? group.edges[group.forms.findIndex(one => kindOf(one) === kindOf(form))]
@@ -220,6 +223,10 @@ export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmp
   };
   return markdown => writeAgain(write(markdown));
 }
+
+// The last characters of a cross-reference as import holds it while it writes
+// (see crossRefPlaceholder in converter.ts)
+const REFERENCE_AT_END = /[\uE100-\uE17F]\S$/;
 
 /** The most of a paragraph's emphasis each tried apart */
 const MOST_TRIED = 50;

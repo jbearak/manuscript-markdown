@@ -777,6 +777,35 @@ test.each([
   }
 });
 
+// The .bib goes by the name the paper reads it by, or it would find none
+test('import of a Word file alone writes the bibliography by the name the paper gives it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-bib-name-'));
+  try {
+    const entry = '@article{smith2020,\n  author = {Smith, Ann},\n  title = {One},\n  year = {2020},\n}\n';
+    const write = async (name: string, bibliography: string) => {
+      const from = path.join(dir, name + '-from'), to = path.join(dir, name);
+      fs.mkdirSync(path.join(from, 'refs'), { recursive: true });
+      fs.mkdirSync(to);
+      const text = '---\nbibliography: ' + bibliography + '\n---\n\nSee [@smith2020].\n';
+      fs.writeFileSync(path.join(from, 'paper.md'), text);
+      fs.writeFileSync(path.resolve(from, bibliography.endsWith('.bib') ? bibliography : bibliography + '.bib'), entry);
+      await runCli([path.join(from, 'paper.md'), '--output', path.join(to, 'paper.docx')]);
+      return { to, text };
+    };
+    const filesOf = (folder: string) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter(found => found.isFile()).map(found => path.relative(folder, path.join(found.parentPath, found.name)).split(path.sep).join('/')).sort();
+    for (const [name, bibliography, file] of [['own', 'my refs', 'my refs.bib'], ['folder', 'refs/all.bib', 'refs/all.bib'], ['above', '../shared.bib', 'paper.bib']]) {
+      const { to, text } = await write(name, bibliography);
+      if (name === 'above') fs.rmSync(path.join(dir, 'shared.bib'));
+      await runCli([path.join(to, 'paper.docx')]);
+      expect(filesOf(to)).toEqual([file, 'paper.docx', 'paper.md'].sort());
+      expect(fs.readFileSync(path.join(to, 'paper.md'), 'utf8')).toBe(text);
+      expect(fs.readFileSync(path.join(to, ...file.split('/')), 'utf8')).toContain('@article{smith2020');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform === 'win32')('a section path through a directory symlink stays inline on import', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-section-link-'));
   const { error } = console;

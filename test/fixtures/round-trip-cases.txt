@@ -1277,3 +1277,277 @@ a
 c\n\n> | a |\n> |---|\n> | b |
 c\n\n> | a |\n> |---|\n> | b |\n\nd
 - > | a |\n  > |---|\n  > | b |\n\nd
+
+#: Links of an address alone, and text in brackets with a definition
+[a][a  ]
+`[a][a  ]` **[b](c  )**
+*<https://e.com>*
+**https://e.com**
+**https://e.com** *<https://e.com>* and <https://e.com> x
+[a](b c)\n\n[a]: https://e.com
+**[a]**\n\n[a]: https://e.com
+[*a*][]\n\n[*a*]: https://e.com
+**[a]**(b)\n\n[a]: https://e.com
+`[a][b]` [a][b]\n\n[b]: https://e.com
+*<me@e.com>*
+See \[1] now.\n\n[1]: https://e.com\n
+See \[1\] now [1].\n\n[1]: https://e.com\n
+**\[1]** and [a][1] `[1]`\n\n[1]: https://e.com\n
+\[a][1] b\n\n[1]: https://e.com\n
+\[a]\[1] b\n\n[1]: https://e.com\n
+[a](\[1]) b\n\n[1]: https://e.com\n
+![\[1]](a.png)\n\n[1]: https://e.com\n
+[a [b] c][1] x `[q][z ]`\n\n[1]: https://e.com\n
+[a][1\n] x\n\n[1]: https://e.com\n
+a <u>[*x*][1]</u>\n\n[1]: https://e.com\n
+| [a][1] | [1] | \[1] |\n|---|---|---|\n\n[1]: https://e.com\n
+
+#: Quotes that end with a >
+> bar\n>\n
+> bar\n>\n>\n> b\n>\n\nc
+> bar\n>
+> a\n>\n\n> b
+- > a\n  >\n\n  b
+- > a\n  >\n- b
+> a\n>\n\n```\nx\n```
+> a\n>\n# H
+> - a\n>\n\nb
+> ```\n> x\n> ```\n>\n\nb
+> [!NOTE]\n> a\n>\n\nb
+> > a\n> >\n>\n\nb
+>\n> a\n\nb
+> a\n> \n\nb
+
+#: Tags and highlights around other emphasis, and links
+==**a** b==
+==a **b** c==
+<u>a *b* c</u>
+<sup>a *b*</sup>
+**a <sup>b</sup> c**
+*<u>a</u> b*
+<u>**a** b</u>
+<u>a <sup>b</sup></u>
+==a <u>b</u>==
+{++**a** b++}
+[**a** b](https://e.com)
+<u>`a` b</u>
+<sub>**a**</sub>
+<u>a [b](https://e.com) c</u>
+==a [b](https://e.com) c==
+<u>a {++b++} c</u>
+<u>~~a~~ b</u>
+<sup>[a](https://e.com),</sup>
+<u> a *b* </u>c
+x<u> a *b* c </u>y
+**a *b* **c
+x <u>a <b>b</b> </u>
+==[b](https://e.com) c==
+==a [b](https://e.com)==
+==a [b](https://e.com) c=={red}
+==a [b][] c==\n\n[b]: https://e.com
+==a [b][c] c==\n\n[c]: https://e.com
+{==a [b](https://e.com) c==}{>>x<<}
+==a== [==b==](https://e.com) c
+[==b==](https://e.com)
+==[b](https://e.com)==
+==a **b [c](https://e.com)** d==
+==a **[c](https://e.com)** d==
+==a https://e.com d==
+==a <https://e.com> d==
+==a [b](https://e.com "t") c==
+==[a](https://e.com)==, ==[b](https://e.com/b) c==
+==a [*b*](https://e.com) c==
+==a== {--[b](https://e.com)--}
+==see [@smith2020] and $x$ `y` a== x
+<u>a <sup>b</sup> *c* d</u>
+==[a](https://e.com)[b](https://e.com/b)==
+==a== b [==c==](https://e.com)
+==a=={red}[==b==](https://e.com)
+==a [b](https://e.com) [c](https://e.com/c) d==
+<u>a https://e.com d</u>
+<u>https://e.com</u>
+==https://e.com==
+==<https://e.com>==
+{++https://e.com++}
+{==https://e.com==}{>>x<<}
+<sup>https://e.com</sup>
+<u><https://e.com></u>
+==<https://e.com>=={red}
+**==<https://e.com>==**
+
+#: Items whose text goes after code or on the next line
+-\n  a
+-\n  a\n  b\n- c
+1.\n   a
+1. ```r\n   x\n   ```\n   More.\n2. b
+- ```r\n  x\n  ```\n\n  More.\n- b
+- | a |\n  |---|\n  | b |\n\n  More\n- b
+- ```r\n  x\n  ```\n- b
+- a\n\n-\n  # H\n- b
+- -\n    a\n- b
+-   ```r\n    x\n    ```\n    > More.\n-   b
+- [ ] a
+- ***\n  a
+- ```\n  x\n  ```\n  a **b**\n  c
+- a\n- -\n    b\n  c
+- - \n    x\n    \n    y
+
+#: Lines of = and *, and rules with spaces after them
+\n====
+a\n\n====\n\nb
+====
+---\n\nb
+## bar    ##
+##   bar    ###
+foo\n*
+foo\n* \nbar
+foo\n1.\nbar
+!\[foo] x\n\n[foo]: https://e.com
+**\n__
+foo\n**
+a\n* *
+foo\n- 
+foo\n-\nbar
+a\n\n---  \n\nb
+# a  \n\nb
+x ====y== z
+======
+\=\=\=\=
+
+#: Reference images and frontmatter of no key
+![a][b] ![b] ![b][] ![c d](a.png) ![[b]](a.png)\n\n[b]: a.png
+![a *b*]\n\n[a *b*]: a.png
+---\nFoo\n---\nBar
+
+#: Headings over an underline that start as another block
+\# A\n---
+\- A\n===
+1. A\n===
+a\n1. b\n===
+
+#: Changes, scripts and other characters
+H<sub>a *b*</sub>
+😀<sub>a *b*</sub>😀
+{++one\n\n++}{@A}{++two++}{@B}
+x[a{++h++}](https://e.com){++\n\n++}{++n++}y
+> - [x] a
+> - [ ] a\n> - [x] b
+---\n# draft\n---\n\nA
+> [!NOTE]\\n> a
+~~~ r\nx\n~~~
+A[^n]\n\n[^n]:x
+A[^n]\n\n[^n]:⇥x
+<del>x</del>
+&#128512;
+&fjlig;
+01. a
+003. ok
+~~~ {.r .numberLines}\nx\n~~~
+text\n+\nmore
+&foo;
+    a\n  \n    b
+<sup>**a** b</sup>
+> bar\n>\n\nbaz
+|a|\n|-|\n|1|\nNote: x
+
+#: Forms two reviewers found
+| a | b\n|---|---|\n| 1 | 2\nx | y |\n
+| a | b |\n|---|---|\n  | 1 | 2 |\n
+a|b\n-|-\n1|2\n|3|4|
+| a | b |\n|---|---|\n| c | d | x |\n| e | f |\n
+|a|\n|---|\n|_B_|\n| *C* |
+|a|b|\n|--|--|\n|c|  d |\n|e|f|\n
+A[^n]\n\n[^n]:
+A[^n]\n\n[^n]:x\n    y
+- > [!NOTE]\n  > a
+> [!NOTE]\\n> a  \n> b
+> [!x] b
+x⇥\ny
+- x⇥\n  y
+-⇥x\n\n1. one\n   - a\n   - b\n
+-   a\n-   b\n\n+ c\n+ d\n
+    a\n\n     \n   \n    b
+~~~r\nB\n~~~\n\n~~~py\nC\n~~~\n\n```\nd\n```
+[foo]: /url "title" ok
+\begin{align}\nx &= 1\n\end{align} more
+01. a\n02. b
+a [@gone] **[@gone]** *b [@gone]*
+[a][a  ] `[a](b  )`
+\[1] and [1].\n\n[1]: https://e.com
+\- a\n\n\+ b\n\nc\n\- d
+\[g] and [g].\n\n[g]: https://e.com
+
+#: Headings and rules in list items, quotes and notes
+1. a\n   -      \n   - b\n
+1. a\n   -\n   - b\n
+- a\n  -\n- b
+- a\n  ===  \n\n  b\n
+- a\n\n  b *c*\n  goes\n  ---\n\n- c
+- # A #\n- b
+- # A ##  \n\n  text
+- a\n\n  ## B ##\n\n- c
+- a\n\n  B\n  ==\n  - c\n
+- a\n  -\n  - b\n    -\n
+- > a\n  > ===\n
+> - a\n>   -\n
+- a {#sec}\n  ===\n
+- a  \n  ===\n
+> Some quote\n> ---\n> Author
+> Some *quote*\n> over lines  \n> ===\n>\n> Author
+> # A #\n>\n> b
+> ## A  \n> b
+>> a\n>> ---\n
+> a\n> -\n
+> ## A  \n>\n> b
+> ## A \n> b
+> ## A  
+> a \n\nb
+> ## A \n\nb
+> ## A\n> b
+- ## A  \n- b
+- a\n\n  ## A  \n  b\n
+> - a  \n> - b
+A[^n]\n\n[^n]: B\n    ===\n
+A[^n]\n\n[^n]: # B #\n
+A[^n]\n\n[^n]: B\n\n    C __d__\n    ---\n\n    E\n
+A[^n]\n\n[^n]: B\n\n    ## C ##  \n
+A[^n]\n\n[^n]: - a\n      ---\n
+A[^n]\n\n[^n]: > a\n    > ---\n
+> - a\n>   ===\n> - b\n
+> a\n> b\n> ---\n> - c\n
+> # a\n> # b #\n> c\n> ===
+- > # b #\n  > c\n- d
+- a\n  b\n  ---\n  c\n  ===\n  d
+a\n---\nb\n---\nc\n===\n
+> a\n> ---\n> ---\n> b
+> a\n> ***\n> b
+
+#: Quotes that start with a >, and emphasis in its own kind
+a\n>\n> c
+a\n\n>\n> c
+> a\n\n>\n> c
+# a\n>\n> c
+- a\n\n  >\n  > c
+- a\n  >\n  > c
+| a |\n|---|\n| b |\n>\n> c
+a\n\n>\n>\n> c\n>\n\nb
+> a\n\n\n>\n> c
+a\n\n>\n> [!NOTE]\n> c
+a\n\n>\n> - b\n> - c
+```\na\n```\n>\n> b
+> a\n\n>  \n> [!TIP]\n> c
+`x` \n**n*/*
+x  \n**n*/*
+*a  \n<i>b c</i> d*
+* ⇥We\n* b
+* ⇥We `a`\n⇥more
+-  ⇥a\n-  ⇥b
+<!-- c -->\n\n>\n> b
+<!-- c -->\n>\n> b
+a\n\n<!-- c -->\n\n>\n> b
+a\n\n<!-- c -->\n>\n> b\n
+> a\n\n<!-- c -->\n\n>\n> b\n
+<!-- c -->\n<!-- d -->\n\n\n>\n> b\n
+<!-- landscape -->\n>\n> b\n<!-- /landscape -->
+<!-- style: note -->\n>\n> b\n<!-- /style -->
+- a\n\n  <!-- c -->\n\n  >\n  > b

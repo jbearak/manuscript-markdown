@@ -32,14 +32,14 @@ Export a paper to Word and import that file with nothing changed in it, and ever
 
 If a coauthor edits the Word file, Git shows their edits. A paragraph where they changed one word keeps its line breaks and the rest of its Markdown. That includes what Word has no place for, such as where your lines end, `*` or `-` for a bullet, `_` or `*` for italics, the spacing of a table's columns, and `\widehat` rather than `\hat`.
 
-To do this, export puts a hidden bookmark in the Word file, as `_MdLayout0_1`, beside each paragraph, equation, link or citation that import would otherwise write another way, and says what each means in a custom property, `MANUSCRIPT_LAYOUT`. Word doesn't show either, and a bookmark goes wherever its text does. They say how your Markdown is written, and don't repeat your sentences. They do hold what Word gets nothing of, such as a note that nothing refers to, so someone who looks inside the file can find it.
+To do this, export puts a hidden bookmark in the Word file, as `_MdLayout0_1`, beside each paragraph, table row, equation, link or citation that import would otherwise write another way, and says what each means in a custom property, `MANUSCRIPT_LAYOUT`. Word doesn't show either, and a bookmark goes wherever its text does. They say how your Markdown is written, and don't repeat your sentences. They do hold what Word gets nothing of, such as a note that nothing refers to, so someone who looks inside the file can find it.
 
 Some Word files come back in import's own style, which can make a large difference in Git:
 
 - One exported by an earlier version, which has no such bookmarks.
 - One saved by a program that drops them. LibreOffice keeps them, though it rewrites equations.
 
-A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold.
+A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back, nor does a link that goes nowhere, `[Smith]()`. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold. In a few places import adds a backslash that Markdown doesn't need, as in `> [!NOTE] \- text`.
 
 ## Round-Trip Features
 

@@ -6,6 +6,7 @@ import { closeSync, constants, lstatSync, mkdirSync, openSync, writeFileSync } f
 import { readlink, realpath } from 'fs/promises';
 import { canonicalPath } from './bibliography-paths';
 import { MARKDOWN_FILE_RE, MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds, type SectionFile } from './embed-preprocess';
+import { SECTION_MARKER, UUID } from './section-marker';
 import { type FileForm, isFileForm } from './newlines';
 import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
@@ -32,9 +33,7 @@ interface Restored {
   warnings: string[];
 }
 
-const UUID = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const sectionKey = new RegExp('^' + UUID + '$');
-export const SECTION_MARKER = new RegExp('^<!-- /?mm-section-' + UUID + ' -->$');
 const inlineMarker = new RegExp('\\\\?(<!-- /?mm-section-' + UUID + ' -->)', 'g');
 
 /** Whether `file`, from a document, is what a section's file has beside its text */
@@ -377,7 +376,10 @@ function splitSections(
     if (frame.index !== index) return;
     stack.pop();
     const parent = stack[stack.length - 1];
-    const body = (frontmatter ?? '') + sectionText(frame.lines, sectionFile);
+    const sectionBody = sectionText(frame.lines, sectionFile);
+    // Its frontmatter on lines of its own, also where text is added in Word
+    // to a file that ends with it
+    const body = (frontmatter ?? '') + (frontmatter && sectionBody && !frontmatter.endsWith('\n') ? '\n' : '') + sectionBody;
     let file = frame.file;
     let occurrence = 0;
     for (;;) {

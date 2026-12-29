@@ -2,30 +2,34 @@
 // each stretch of text alike in its formatting as a run of its own, and import
 // writes a run in delimiters of its own, which would be **Lee (2020),**
 // ***Bees***<b>.</b>. So before it writes a paragraph, each stretch of its
-// items that's all bold, italic or struck, but not alike otherwise, gets one
-// pair of delimiters around it, as items of their own, and its items go
-// without that formatting.
+// items that's all in one of the styles below, but not alike otherwise, gets
+// one pair of delimiters around it, or tags, as items of their own, and its
+// items go without that formatting.
 import type { Emphasis } from './block-layout';
 import type { ContentItem, RunFormatting } from './converter';
 
-type Style = Emphasis;
+export type Style = Emphasis | 'underline' | 'superscript' | 'subscript';
 type TextItem = Extract<ContentItem, { type: 'text' }>;
 
 /** What stands for each opening delimiter in the text of its item, and for
- *  a closing one: characters no XML holds, so none of Word's */
-const OPENERS: Record<Style, string> = { bold: '\u0019', italic: '\u001a', strikethrough: '\u001b' };
+ *  a closing one: characters no XML holds, so none of Word's, the last half
+ *  of one */
+const OPENERS: Record<Style, string> = { bold: '\u0019', italic: '\u001a', strikethrough: '\u001b', underline: '\b', superscript: '\u001f', subscript: '\uDFFF' };
 const CLOSER = '\u001c';
-const STYLES: readonly Style[] = ['bold', 'italic', 'strikethrough'];
+// Those Markdown has only tags for
+const IN_TAGS = new Set<Style>(['underline', 'superscript', 'subscript']);
+const STYLES: readonly Style[] = ['bold', 'italic', 'strikethrough', 'underline', 'superscript', 'subscript'];
 // eslint-disable-next-line no-control-regex
-const DELIMITERS_RE = /[\u0019-\u001c]/g;
+const DELIMITERS_RE = /[\b\u0019-\u001c\u001f\uDFFF]/g;
+const DELIMITER = new RegExp('^' + DELIMITERS_RE.source + '$');
 
 /** Whether a text item is one of these delimiters */
-export const isEmphasisDelimiter = (item: ContentItem): boolean => item.type === 'text' && item.text.length === 1 && item.text >= OPENERS.bold && item.text <= CLOSER;
+export const isEmphasisDelimiter = (item: ContentItem): boolean => item.type === 'text' && item.text.length === 1 && DELIMITER.test(item.text);
 
 /** `markdown` with each of these delimiters as `write` writes it, but for one
  *  whose other an edit or a later step took away, which goes */
 export function withEmphasisDelimiters(markdown: string, write: (style: Style, opens: boolean) => string): string {
-  if (!/[\u0019-\u001c]/.test(markdown)) return markdown; // eslint-disable-line no-control-regex
+  if (markdown.search(DELIMITERS_RE) === -1) return markdown;
   const open: Array<{ style: Style; at: number }> = [];
   const pairs = new Map<number, string>();
   for (const match of markdown.matchAll(DELIMITERS_RE)) {
@@ -98,7 +102,7 @@ const MOST_COMPARED = 4_000_000;
 export function nestEmphasis(items: ContentItem[], edges: (text: string) => [string, string, string], isAround: (id: string) => boolean = () => false): ContentItem[] {
   const isIn = (item: ContentItem | undefined, style: Style): item is TextItem => item?.type === 'text' && item.text !== '' && item.formatting[style];
   // Whether it's in emphasis that no text beside it is in
-  const isAlone = (item: ContentItem | undefined, style: Style) => !!(item as { alone?: Emphasis[] } | undefined)?.alone?.includes(style);
+  const isAlone = (item: ContentItem | undefined, style: Style) => !!(item as { alone?: Style[] } | undefined)?.alone?.includes(style);
   if (!items.some(item => STYLES.some(style => items.length > 1 && isIn(item, style) || isAlone(item, style)))) return items;
   const isBlank = (item: ContentItem) => item.type === 'text' && !edges(item.text)[1];
   // Whether an equation, a citation or a note's reference is in the
@@ -111,8 +115,8 @@ export function nestEmphasis(items: ContentItem[], edges: (text: string) => [str
     const [own, next] = [before ? textOf(items[k - 1]) : undefined, after ? textOf(items[k + 1]) : undefined];
     return own === undefined && next === undefined ? false : item.edge ? item.edge === 'in' : showsInEmphasis(item.type, own, next);
   };
-  const canStart = (k: number, style: Style) => isIn(items[k], style) ? !isBlank(items[k]) : isInside(k, style, false);
-  const canEnd = (k: number, style: Style) => isIn(items[k], style) ? !isBlank(items[k]) : isInside(k, style, true, false);
+  const canStart = (k: number, style: Style) => isIn(items[k], style) ? IN_TAGS.has(style) || !isBlank(items[k]) : isInside(k, style, false);
+  const canEnd = (k: number, style: Style) => isIn(items[k], style) ? IN_TAGS.has(style) || !isBlank(items[k]) : isInside(k, style, true, false);
   // Whether one is out of the emphasis on both its sides
   const isApart = (k: number, style: Style) => isIn(items[k - 1], style) && isIn(items[k + 1], style) && ['math', 'citation', 'footnote_ref'].includes(items[k].type) && !isInside(k, style);
   const around = (item: ContentItem) => 'commentIds' in item ? [...item.commentIds ?? []].filter(isAround).join() : '';
@@ -196,12 +200,19 @@ function withDelimiters(items: ContentItem[], placed: Stretch[], edges: (text: s
     }
     const formatting = { ...item.formatting, ...Object.fromEntries(without.map(style => [style, false])) } as RunFormatting;
     const [before, core, after] = edges(item.text);
-    const lead = opened.length > 0 ? before : '', trail = closed.length > 0 ? after : '';
-    if (lead) out.push({ ...item, formatting, text: lead });
-    for (const stretch of opened) out.push(delimiter(items, stretch, OPENERS[stretch.style]));
-    out.push({ ...item, formatting, text: (lead ? '' : before) + core + (trail ? '' : after) });
-    for (const stretch of closed) out.push(delimiter(items, stretch, CLOSER));
-    if (trail) out.push({ ...item, formatting, text: trail });
+    // The whitespace at an end goes outside delimiters, which it would keep
+    // from being read as those, but not outside a tag
+    const lead = before ? opened.findIndex(({ style }) => !IN_TAGS.has(style)) : -1, trail = after ? closed.reduce((last, { style }, n) => IN_TAGS.has(style) ? last : n, -1) : -1;
+    const space = (text: string, tags: Stretch[]): ContentItem => ({ ...item, formatting: { ...formatting, ...Object.fromEntries(tags.filter(({ style }) => IN_TAGS.has(style)).map(({ style }) => [style, true])) }, text });
+    opened.forEach((stretch, n) => {
+      if (n === lead) out.push(space(before, opened.slice(n)));
+      out.push(delimiter(items, stretch, OPENERS[stretch.style]));
+    });
+    out.push({ ...item, formatting, text: (lead === -1 ? before : '') + core + (trail === -1 ? after : '') });
+    closed.forEach((stretch, n) => {
+      out.push(delimiter(items, stretch, CLOSER));
+      if (n === trail) out.push(space(after, closed.slice(0, n)));
+    });
   });
   return out;
 }

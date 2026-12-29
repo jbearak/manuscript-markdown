@@ -147,7 +147,7 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, fontKeyChangesNothing, ty
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { showsInEmphasis } from './nested-emphasis';
-import { type BlockLayout, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
+import { type BlockLayout, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
@@ -980,7 +980,7 @@ function unembeddedImageSource(run: MdRun, state: DocxGenState, written = (text:
     return '';
   }
   // A reference whose definition import writes back too is as it is
-  const source = written((run.imageDefinition !== undefined && !run.imageFolder && state.layouts?.definitions.has(run.imageDefinition) ? run.imageWritten : imageSourceText(run)) ?? '');
+  const source = written((run.imageDefinition !== undefined && state.layouts?.definitions.has(run.imageDefinition) ? run.imageWritten : imageSourceText(run)) ?? '');
   if (source.length > state.unembeddedImageSourceLeft) {
     state.unembeddedImageSourceLeft = 0;
     warnUnembeddedImageSource(state);
@@ -1961,12 +1961,13 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
         orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData, state.citationText);
       // As written, where import would write it otherwise: from its field, or
-      // from its text, where the bibliography has none of its entries
+      // from its text, where the bibliography has none of its entries, which is
+      // only text once someone deletes the line in Word that says so
       // Of one with some, from the two
       const inField = result.textAfter === undefined ? undefined : (run.keys ?? []).flatMap((key, k) => bibEntries?.has(key) ? [k] : []);
       const imported = inField ? citationAsImported({ keys: inField.map(k => run.keys![k]), modifiers: inField.map(k => run.modifiers?.[k] ?? {}) })
         : !result.missingKeys?.length ? citationAsImported(run) : result.text?.slice(1, -1);
-      if (imported !== undefined && imported !== run.text) xml += writtenMark(JSON.stringify([run.text, imported, ...result.textAfter === undefined ? [] : [result.textAfter]]), state);
+      if (imported !== undefined && (imported !== run.text || !inField && result.missingKeys?.length)) xml += writtenMark(JSON.stringify([run.text, imported, ...result.textAfter === undefined ? [] : [result.textAfter]]), state);
       xml += result.xml;
       if (state.citationText.trimmed && !state.citationText.warned) {
         state.citationText.warned = true;
@@ -2904,14 +2905,13 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
 
 /** The mark of a block's layout, at the start of its paragraph (see
  *  block-layout.ts) */
-function layoutMark(token: MdToken, state: DocxGenState): string {
-  const { layout } = token;
+function layoutMark({ layout }: Pick<MdToken, 'layout'>, state: DocxGenState, nameOf = layoutMarkName): string {
   if (!layout || !state.layouts) return '';
   const { blocks } = state.layouts;
   const key = JSON.stringify(layout);
   let index = blocks.get(key);
   if (index === undefined) blocks.set(key, index = blocks.size);
-  return markXml(layoutMarkName(index, state.layouts.marks++), state);
+  return markXml(nameOf(index, state.layouts.marks++), state);
 }
 
 function markXml(name: string, state: DocxGenState): string {
@@ -2933,7 +2933,7 @@ function writtenMark(text: string, state: DocxGenState, nameOf = writtenMarkName
  *  would write otherwise, but not a reference to a definition the layouts
  *  don't hold, which import has nowhere to write */
 const linkMark = (run: MdRun, state: DocxGenState): string => run.href !== undefined && run.linkTail !== undefined
-  && (run.linkTail !== BARE_TARGET || run.bold || run.italic || run.strikethrough || run.text !== run.href && 'mailto:' + run.text !== run.href)
+  && (run.linkTail !== BARE_TARGET || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
   && (run.linkDefinition === undefined || state.layouts?.definitions.has(run.linkDefinition))
   && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href)
   ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
@@ -3138,7 +3138,7 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
     const lines = (token.runs[0]?.text || '').replace(/\n$/, '').split('\n');
     const rpr = '<w:rPr><w:rFonts w:ascii="' + escapeXmlAttribute(state.codeFont) + '" w:hAnsi="' + escapeXmlAttribute(state.codeFont) + '"/></w:rPr>';
     if (state.codeShadingMode) {
-      return lines.map((line, i) => '<w:p>' + pPr + (i === 0 ? layoutMark(token, state) : '') + generateRun(line, rpr) + '</w:p>').join('');
+      return lines.map((line, i) => '<w:p>' + pPr + (i === 0 || i === lines.length - 1 ? layoutMark(token, state) : '') + generateRun(line, rpr) + '</w:p>').join('');
     }
     const inset = CODE_BLOCK_INSET_TWIPS;
     return lines.map((line, i) => {
@@ -3150,7 +3150,7 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
       } else if (i === lines.length - 1) {
         linePPr = '<w:pPr><w:pStyle w:val="CodeBlock"/><w:spacing w:after="' + inset + '" w:line="' + SINGLE_LINE_SPACING + '" w:lineRule="auto"/></w:pPr>';
       }
-      return '<w:p>' + linePPr + (i === 0 ? layoutMark(token, state) : '') + generateRun(line, rpr) + '</w:p>';
+      return '<w:p>' + linePPr + (i === 0 || i === lines.length - 1 ? layoutMark(token, state) : '') + generateRun(line, rpr) + '</w:p>';
     }).join('');
   }
   
@@ -3548,7 +3548,7 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
         : tablePPr;
       // An HTML cell's paragraphs, each a paragraph of the Word cell
       let paragraphRuns: MdRun[] = [];
-      let cellMark = cell.written ? writtenMark(JSON.stringify(cell.written), state, cellMarkName) : '';
+      let cellMark = (cell === row.cells[0] ? layoutMark(row, state, rowMarkName) : '') + (cell.written ? writtenMark(JSON.stringify(cell.written), state, cellMarkName) : '');
       for (const run of [...cellRuns, { type: 'hardbreak', text: '\n', cellParagraphBreak: true } as MdRun]) {
         if (!run.cellParagraphBreak) {
           paragraphRuns.push(run);
@@ -3578,7 +3578,11 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
 /** A table's XML, with its layout's mark in its first cell's paragraph */
 function markedTable(token: MdToken, state: DocxGenState, ...rest: [MdToDocxOptions?, Map<string, BibtexEntry>?, CiteprocEngine?]): string {
   const mark = layoutMark(token, state), xml = generateTable(token, state, ...rest);
-  return mark ? xml.replace(/<w:tc>[\s\S]*?<w:p(?: [^>]*)?>(?:<w:pPr>[\s\S]*?<\/w:pPr>)?/, start => start + mark) : xml;
+  if (!mark) return xml;
+  // In its first cell, and its last too, as someone can delete the first in Word
+  const start = /<w:tc>[\s\S]*?<w:p(?: [^>]*)?>(?:<w:pPr>[\s\S]*?<\/w:pPr>)?/, first = xml.indexOf('<w:tc>'), last = xml.lastIndexOf('<w:tc>');
+  const own = xml.replace(start, cell => cell + mark), moved = own.length - xml.length;
+  return last === first ? own : own.slice(0, last + moved) + own.slice(last + moved).replace(start, cell => cell + layoutMark(token, state));
 }
 
 /** A header cell's run in bold, noting where the paper has it so, and a tracked change's or a comment's range
@@ -5550,6 +5554,9 @@ export async function convertMdToDocx(
 
   // Extract footnote definitions before markdown parsing
   const { cleaned: bodyWithoutFootnotes, definitions: footnoteDefs, lines: withoutFootnotesLines, starts: noteStarts } = extractFootnoteDefinitions(bodyStripped);
+  // What is after each note's label, which its text is without
+  const strippedLines = noteStarts.size > 0 ? bodyStripped.split('\n') : [];
+  const afterLabels = new Map(Array.from(noteStarts, ([label, line]) => [label, /\]:([ \t]?)/.exec(strippedLines[line])?.[1] ?? ' ']));
   const withNotes = bodyLines;
   bodyLines = throughLines(withoutFootnotesLines, bodyLines);
   const parseWarnings: string[] = embeds?.warnings ?? [];
@@ -5604,14 +5611,14 @@ export async function convertMdToDocx(
     ? (markdown.slice(0, markdown.length - body.length) + (body.match(/^\n*/) ?? [''])[0]).split('\n').length - 1
     : 0;
   let documentLayout: NotedLayout = {};
-  const heldDefinitions = new Set<string>(), placeTexts = new Map<string, string>();
+  const heldDefinitions = new Set<string>(), placeTexts = new Map<string, string>(), noteLabels = new Set(footnoteDefs.keys());
   const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers, addedLines: embeds?.addedLines,
       onBlocks: (blocks, lines, lineAt, definitions, labels) => {
         // As the paper has them, without the closing fence made up at its end
         const ownLines = closing ? maskFrontmatter(written).split('\n') : lines;
         const added = new Set(embeds?.addedLines);
         if (closing) added.add(written.slice(0, closing.end).split('\n').length + 1);
-        documentLayout = noteBlockLayouts(blocks, { notes: footnoteDefs.keys(), placeTexts, lines: ownLines, lineAt, definitions, labels, held: heldDefinitions, added, tabs: detectListIndent(bodyWithoutFootnotes) === 'tab', bodyStart: bodyStartLine });
+        documentLayout = noteBlockLayouts(blocks, { notes: noteLabels, placeTexts, lines: ownLines, lineAt, definitions, labels, held: heldDefinitions, added, tabs: detectListIndent(bodyWithoutFootnotes) === 'tab', bodyStart: bodyStartLine });
       } },
     undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
   if (!body.trim()) documentLayout.end = /\s*$/.exec(markdown)![0];
@@ -5997,7 +6004,7 @@ export async function convertMdToDocx(
   for (let k = 0; k < noteQueue.length; k++) {
     const label = noteQueue[k];
     const warnings: string[] = [];
-    const noteBody = parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false, { ...noteSources.get(label)!, onBlocks: (blocks, lines, lineAt, definitions, labels) => noteBlockLayouts(blocks, { notes: footnoteDefs.keys(), placeTexts, lines, lineAt, definitions, labels, held: heldDefinitions, inNote: { emphasis: documentLayout.emphasis } }) }, linkDefinitionsOf.get(tokens),
+    const noteBody = parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false, { ...noteSources.get(label)!, onBlocks: (blocks, lines, lineAt, definitions, labels) => noteBlockLayouts(blocks, { notes: noteLabels, placeTexts, lines, lineAt, definitions, labels, held: heldDefinitions, inNote: { emphasis: documentLayout.emphasis, label: afterLabels.get(label)! } }) }, linkDefinitionsOf.get(tokens),
       unformattedNotes.get(label), true);
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });

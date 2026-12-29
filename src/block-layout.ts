@@ -5,23 +5,26 @@
 // it out as marked. The mark is a hidden bookmark at the start of the
 // block's paragraph, so it goes wherever Word's edits move the paragraph,
 // and what it says is in a custom property, once for all the blocks laid out
-// alike. It holds no text of the paper's. An equation, citation, link or
-// image that Word holds in a form of its own has such a mark before it too,
-// with how the paper writes it, which import writes while that still reads
-// as what Word has.
+// alike. A table and a block of code have one at each end, as either can be
+// deleted, and a table's row one of its own. It holds no text of the paper's
+// but what Word gets nothing of, as code in a list item. An equation,
+// citation, link or image that Word holds in a form of its own has such a
+// mark before it too, with how the paper writes it, which import writes
+// while that still reads as what Word has.
 import { pushAll } from './arrays';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
 import { findMatchingClose } from './critic-markup';
-import { compareNoteLabels, holdsOnlyCommentBodies, type LinkDefinitionLines, type MdRun, type MdToken } from './md-to-docx-parse';
+import { compareNoteLabels, holdsOnlyCommentBodies, type LinkDefinitionLines, type MdRun, type MdTableRow, type MdToken } from './md-to-docx-parse';
 import { breaksAsWritten, breakWriter, isBreaks } from './break-forms';
 import { codeForms, type CodeForms, codeWriter, isCodeForms } from './code-forms';
 import { adjoins, type BlockKind, codeBlockMarkdown, inlineCodeMarkdown } from './converter';
 import { emphasisForms, type EmphasisForms, emphasisWriter, isEmphasisForms, usualEmphasis, type UsualEmphasis } from './emphasis-forms';
 import { asComment } from './embed-preprocess';
+import { SECTION_MARKER } from './section-marker';
 import { includeShortcode } from './inline-syntax';
 import { toGfmAlertMarker } from './gfm';
-import { readWithDefinitions } from './inline-reading';
+import { readWithDefinitions, withoutLinksByText } from './inline-reading';
 import { withReferencesByText } from './link-forms';
 import { normalizeReference } from './markdown/text';
 import { type FileForm, isFileForm } from './newlines';
@@ -40,6 +43,9 @@ export interface BlockLayout {
   /** What it's right under, with no blank line, where import would put one,
    *  as Markdown reads the two apart only in some places */
   under?: BlockKind;
+  /** The lines above it start the paper, and don't where it only does once
+   *  what was before it is deleted in Word */
+  leads?: true;
   /** A table's directives where comments are between them and it, with the
    *  lines before the first, and how many are */
   hoisted?: [lines: string, comments: number];
@@ -53,12 +59,15 @@ export interface BlockLayout {
   /** How code is fenced, where that isn't as import would, or code in a
    *  quote, which Word has as the quote's text */
   fence?: Fence;
+  /** The language of code, which is its own wherever other code goes */
+  language?: string;
   /** What its first line starts with, up to its text. A list item's number
    *  is # where it's the next in its list. A heading's marker is in a
    *  tracked change where that's a change of its own. */
   first?: string;
   /** What a list item with nothing Word shows has on its marker's line, as
-   *  a fence, which only the Markdown has */
+   *  a fence, which only the Markdown has, or one with text after such lines
+   *  has up to that */
   hidden?: string;
   /** What is between the text of each of its lines and the next: spaces or
    *  a backslash before the line end, and the indent or markers after it */
@@ -66,6 +75,9 @@ export interface BlockLayout {
   /** What comes after its text: spaces, a heading's closing #s, or the
    *  underline that makes its text a heading, with the line end before it */
   after?: string;
+  /** What is between a note's label and this, its first block, on its line,
+   *  where that isn't a space */
+  label?: string;
   /** The change its text starts with opens at the end of the line before
    *  the blank ones above it, as in {--, a blank line and a--}, after these
    *  spaces */
@@ -93,6 +105,8 @@ export interface BlockLayout {
   open?: true;
   /** How a pipe table's lines are written */
   table?: PipeLayout;
+  /** A table's row's, whose mark is in the row, so it goes where that does */
+  row?: RowLayout;
   /** How an HTML table's tags are written */
   html?: HtmlLayout;
   /** The characters of its text written with a backslash, or as references */
@@ -112,14 +126,15 @@ export interface BlockLayout {
 
 /** How a block of code is fenced: the line before it up to its language, or
  *  none for code that's only indented, the line after it, or none where the
- *  file ends first, and what each of its lines starts with, and each blank
- *  one. `empty` code has no line, where Word has one of nothing. */
-export interface Fence { open: string | null; close: string | null; indent?: string; blank?: string; empty?: true }
+ *  file ends first, and what each of its lines starts with, and what is on
+ *  each blank one, in turn where that's not alike. `empty` code has no line, where Word has one of nothing. */
+export interface Fence { open: string | null; close: string | null; indent?: string; blank?: string | string[]; empty?: true }
 
 /** Code in `language` as `fence` has it, or undefined where that doesn't
  *  hold it */
 export function fencedCode(code: readonly string[], language: string, { open, close, indent = '', blank = '', empty }: Fence): string | undefined {
-  const lines = empty && code.join('') === '' && code.length === 1 ? [] : code.map(line => line ? indent + line : blank);
+  let blanks = 0;
+  const lines = empty && code.join('') === '' && code.length === 1 ? [] : code.map(line => line ? indent + line : typeof blank === 'string' ? blank : blank[blanks++] ?? '');
   if (open === null) {
     return language || !code[0]?.trim() || !code[code.length - 1].trim() || !/^(?: {4}|\t)/.test(indent) ? undefined : lines.join('\n');
   }
@@ -135,8 +150,9 @@ export function fencedCode(code: readonly string[], language: string, { open, cl
 function fenceOf(lines: readonly string[], code: readonly string[], language: string, usual: string): Fence | undefined {
   const source = lines.join('\n');
   if (source === usual) return undefined;
-  const opener = /^[ \t>]*(?:`{3,}|~{3,})[ \t]*/.exec(lines[0]);
-  const text = code.findIndex(line => line !== ''), blankLine = code.indexOf('');
+  // Up to its language, which can start with the space before it
+  const opener = /^[ \t>]*(?:`{3,}|~{3,})/.test(lines[0]) && lines[0].endsWith(language) ? [lines[0].slice(0, lines[0].length - language.length)] : null;
+  const text = code.findIndex(line => line !== '');
   if (opener && code.length === 1 && !code[0] && lines.length < 3) {
     const fence: Fence = { open: opener[0], close: lines[1] ?? null, empty: true };
     if (fencedCode(code, language, fence) === source) return fence;
@@ -144,10 +160,11 @@ function fenceOf(lines: readonly string[], code: readonly string[], language: st
   // Code that's only indented can start with what would be a fence
   for (const open of opener ? [opener[0], null] : [null]) {
     const body = open !== null ? lines.slice(1) : lines, inside = body.slice(0, code.length);
+    const blanks = inside.filter((_, k) => !code[k]);
     const fence: Fence = {
       open, close: open !== null ? body[code.length] ?? null : null,
       ...text !== -1 && inside[text]?.endsWith(code[text]) ? { indent: inside[text].slice(0, inside[text].length - code[text].length) } : {},
-      ...blankLine !== -1 ? { blank: inside[blankLine] } : {},
+      ...blanks.length > 0 ? { blank: blanks.every(line => line === blanks[0]) ? blanks[0] : blanks } : {},
     };
     if (!fence.indent) delete fence.indent;
     if (!fence.blank) delete fence.blank;
@@ -163,18 +180,32 @@ export interface PipeLayout {
   /** Its cells are padded to the width of the dashes under the header, not
    *  by a space on each side */
   wide?: true;
-  /** The spaces on each side of a cell with others, by its row and column,
-   *  how many, or as they are where some are others, as tabs */
-  pads?: Record<string, [number | string, number | string]>;
-  /** The spaces and tabs after a line, by its place in the table */
-  tails?: Record<string, string>;
+  /** The spaces on each side of its cells, where that isn't one */
+  pad?: CellPad;
+  /** The spaces and tabs after that line */
+  tail?: string;
   /** Which end of each line has no |: its start, 1, its end, 2, or both, 3 */
   bare?: number;
-  /** How many cells a row is written with, where that's fewer than its
-   *  header's, by the row */
-  counts?: Record<string, number>;
-  /** What each row has past its header's cells, which Word hasn't, by the row */
-  past?: Record<string, string>;
+}
+
+/** The spaces before a cell's text and after it, how many, or as they are
+ *  where some are others, as tabs */
+type CellPad = [number | string, number | string];
+
+/** How a row of a pipe table is laid out, where that isn't as its table's */
+export interface RowLayout {
+  /** The spaces on each side of a cell with others, by its column */
+  pads?: Record<string, CellPad>;
+  /** The spaces and tabs after its line */
+  tail?: string;
+  /** How many cells it's written with, where that's fewer than its header's */
+  count?: number;
+  /** What it has past its header's cells, which Word hasn't */
+  past?: string;
+  /** Which end of its line has no |, where that isn't as its table's */
+  bare?: number;
+  /** The spaces and tabs before its line, past its table's */
+  indent?: string;
 }
 
 /** The layouts of a document: each block's, by its number in its mark, and
@@ -280,12 +311,15 @@ export function replyGaps(replies: number, own: number | undefined, layouts: Doc
 /** The name of a layout's mark in Word, a bookmark's, which starts with _
  *  so that Word doesn't list it: the layout's number, and the mark's own, as
  *  no two bookmarks share a name */
-const MARK_NAME = /^_MdLayout(\d+)_\d+$/;
+const MARK_NAME = /^_MdLayout(\d+)_\d+(\+?)$/;
+/** After the name import has for a mark that's after some of its paragraph's
+ *  text, whose place between the blocks around it says nothing of that text's */
+export const AFTER_TEXT = '+';
 export const layoutMarkName = (layout: number, mark: number): string => '_MdLayout' + layout + '_' + mark;
 export const isLayoutMark = (name: string): boolean => MARK_NAME.test(name);
 export function layoutOfMark(name: string, layouts: DocumentLayout | undefined): BlockLayout | undefined {
-  const match = MARK_NAME.exec(name);
-  return match ? layouts?.blocks[Number(match[1])] : undefined;
+  const match = MARK_NAME.exec(name) ?? ROW_NAME.exec(name), layout = match ? layouts?.blocks[Number(match[1])] : undefined;
+  return layout && match![2] ? { ...layout, above: undefined, under: undefined } : layout;
 }
 
 /** The name of the mark before an equation, citation, link or image that
@@ -318,6 +352,10 @@ export const isWrittenMark = (name: string): boolean => name.startsWith('_MdWrit
  *  Markdown in the paper, and as export wrote it */
 export const cellMarkName = (index: number, mark: number): string => '_MdCell' + index + '_' + mark;
 export const isCellMark = (name: string): boolean => name.startsWith('_MdCell') && WRITTEN_NAME.test(name);
+/** The name of the mark of how a table's row is laid out, in its first cell */
+const ROW_NAME = /^_MdRow(\d+)_\d+$/;
+export const rowMarkName = (layout: number, mark: number): string => '_MdRow' + layout + '_' + mark;
+export const isRowMark = (name: string): boolean => ROW_NAME.test(name);
 /** The name of the mark in place of a label or a comment's range marker that
  *  Word gets nothing of, as {#sec} in text, whose `written` has it and the
  *  spaces before and after it that went with it */
@@ -357,32 +395,36 @@ const isFenceLine = (text: unknown) => text === null || typeof text === 'string'
 
 const SEAM = /^(?:[ \t]*\r)?[ \t]*\n(?:[ \t>]*\n)+[ \t>]*$/;
 
+const matches = (read: unknown, form: RegExp): read is string => typeof read === 'string' && form.test(read);
+const isRecord = (read: unknown): read is Record<string, unknown> => typeof read === 'object' && read !== null && !Array.isArray(read);
+const isPad = (pad: unknown): pad is CellPad => Array.isArray(pad) && pad.length === 2 && pad.every(n => typeof n === 'string' ? !/[^\s]|[\r\n]/.test(n) : Number.isInteger(n) && n >= 0 && n < 1000);
+const isTail = (tail: unknown): tail is string => typeof tail === 'string' && /^[ \t]+$/.test(tail);
+
 /** Whether a block's layout, from a document, is one */
-function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, breaks, hidden, under, caption, open, highlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow }: BlockLayout): boolean {
+function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow }: BlockLayout): boolean {
   if (opensAbove !== undefined && !(typeof opensAbove === 'string' && !/[^ \t]/.test(opensAbove)) || closesBelow !== undefined && closesBelow !== true) return false;
-  if (seam !== undefined && !SEAM.test(seam)) return false;
+  if (seam !== undefined && !matches(seam, SEAM) || label !== undefined && !(typeof label === 'string' && !/[^ \t]/.test(label))) return false;
   if (goesOn !== undefined && !(Number.isInteger(goesOn) && goesOn > 0 && goesOn < 100)) return false;
   if (hoisted !== undefined && !(Array.isArray(hoisted) && typeof hoisted[0] === 'string' && Number.isInteger(hoisted[1]) && hoisted[0].endsWith('\n') && hoisted[0].split('\n').every(line => !line.trim() || TABLE_DIRECTIVE.test(line)))) return false;
-  if (alert !== undefined && !ALERT_LINE.test(alert)) return false;
+  if (alert !== undefined && !matches(alert, ALERT_LINE)) return false;
   if (breaks !== undefined && !isBreaks(breaks) || highlights !== undefined && !isBracedHighlights(highlights)) return false;
   if (html !== undefined && !isHtmlLayout(html)) return false;
   if (below !== undefined && typeof below !== 'string' || open !== undefined && open !== true || inline !== undefined && inline !== true) return false;
-  if (under !== undefined && !/^[a-z]+$/.test(String(under))) return false;
-  if (hidden !== undefined && !(typeof hidden === 'string' && !/[\r\n]/.test(hidden))) return false;
-  if (fence !== undefined && !(isFenceLine(fence.open) && isFenceLine(fence.close) && [fence.indent, fence.blank].every(text => text === undefined || typeof text === 'string' && !/[^ \t>]/.test(text)))) return false;
+  if (under !== undefined && !matches(under, /^[a-z]+$/)) return false;
+  if (hidden !== undefined && typeof hidden !== 'string' || language !== undefined && !(typeof language === 'string' && !/[\r\n]/.test(language))) return false;
+  if (fence !== undefined && !(isFenceLine(fence.open) && isFenceLine(fence.close) && [fence.indent, fence.blank].flat().every(text => text === undefined || typeof text === 'string' && !/[^ \t>]/.test(text)))) return false;
   if (code !== undefined && !isCodeForms(code)) return false;
   if (emphasis !== undefined && !isEmphasisForms(emphasis)) return false;
   if (directives !== undefined && !(typeof directives === 'string' && directives.endsWith('\n') && directives.split('\n').every(line => !line.trim() || TABLE_DIRECTIVE.test(line) || INDENT_DIRECTIVE.test(line)))) return false;
   if (comments !== undefined && !(Array.isArray(comments) && comments.every(id => typeof id === 'string' && /^[^\s{}>]+$/.test(id)))) return false;
   if (characters !== undefined && !isWrittenCharacters(characters)) return false;
   if (table !== undefined && !(typeof table.rule === 'string' && (table.bare === undefined || [1, 2, 3].includes(table.bare)) && pipeCells(table.rule, table.bare)?.every(cell => RULE_CELL.test(cell))
-    && Object.values(table.past ?? {}).every(text => typeof text === 'string' && !/[\r\n]/.test(text))
-    && Object.values(table.counts ?? {}).every(n => Number.isInteger(n) && n > 0)
-    && Object.values(table.pads ?? {}).every(pad => Array.isArray(pad) && pad.length === 2 && pad.every(n => typeof n === 'string' ? !/[^\s]|[\r\n]/.test(n) : Number.isInteger(n) && n >= 0 && n < 1000))
-    && Object.values(table.tails ?? {}).every(tail => typeof tail === 'string' && /^[ \t]+$/.test(tail)))) return false;
-  if (above !== null && above !== undefined && !isGap(above) || first !== undefined && !/^(?:[\s>#*+\-\d.)[\]xX_]*|\{(\+\+|--)#{1,6} \1\})$/.test(first)
-    || joins !== undefined && !(Array.isArray(joins) && joins.every(join => /^(?:[ \t]*|\\|`)\n[ \t>]*$|^<br\s*\/?>$/i.test(join)))
-    || after !== undefined && !/^(?:(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*(?:#+[ \t]*)?|(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*\n[ \t>]*(?:=+|-+)[ \t]*)$/.test(after)) return false;
+    && (table.pad === undefined || isPad(table.pad)) && (table.tail === undefined || isTail(table.tail)))) return false;
+  if (row !== undefined && !(isRecord(row) && (row.bare === undefined || [0, 1, 2, 3].includes(row.bare as number)) && (row.indent === undefined || isTail(row.indent)) && (row.pads === undefined || isRecord(row.pads) && Object.values(row.pads).every(isPad)) && (row.tail === undefined || isTail(row.tail))
+    && (row.count === undefined || typeof row.count === 'number' && Number.isInteger(row.count) && row.count > 0) && (row.past === undefined || typeof row.past === 'string' && !/[\r\n]/.test(row.past)))) return false;
+  if (above !== null && above !== undefined && !isGap(above) || first !== undefined && !matches(first, /^(?:[\s>#*+\-\d.)[\]xX_]*|\{(\+\+|--)#{1,6} \1\})$/)
+    || joins !== undefined && !(Array.isArray(joins) && joins.every(join => matches(join, /^(?:[ \t]*|\\|`)\n[ \t>]*$|^<br\s*\/?>$/i)))
+    || after !== undefined && !matches(after, /^(?:(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*(?:#+[ \t]*)?|(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*\n[ \t>]*(?:=+|-+)[ \t]*)$/)) return false;
   return caption === undefined || caption.caption === undefined && isBlockLayout(caption);
 }
 
@@ -396,6 +438,9 @@ export function readDocumentLayout(json: string): DocumentLayout | undefined {
       && Object.values(read.comments.of).every(of => Array.isArray(of) && of.length >= 2 && of.length <= 4 && of.every((part, k) => k === 3 ? typeof part === 'string' && /^[^\s{}>]+$/.test(part) : Number.isInteger(part))))) return undefined;
     if (!Array.isArray(read.blocks) || read.end !== undefined && !isGap(read.end) || !(read.written ?? []).every(text => typeof text === 'string')) return undefined;
     if (!read.blocks.every(isBlockLayout)) return undefined;
+    const { emphasis, bullet, delimiter, bareChanges, credits } = read;
+    if (emphasis !== undefined && !(isRecord(emphasis) && [undefined, '_'].includes(emphasis.italic as undefined) && [undefined, '__'].includes(emphasis.bold as undefined))
+      || ![undefined, '*', '+'].includes(bullet) || ![undefined, ')'].includes(delimiter) || ![undefined, true].includes(bareChanges) || ![undefined, true].includes(credits)) return undefined;
     if (read.shortcodes !== undefined && !(Array.isArray(read.shortcodes) && read.shortcodes.every(text => typeof text === 'string' && !/[\r\n]/.test(text) && !!includeShortcode(text)))) return undefined;
     if (read.file !== undefined && !isFileForm(read.file)) return undefined;
     if (read.dates !== undefined && !Object.values(read.dates).every(date => typeof date === 'string' && /^[^\r\n(){}|<>]*$/.test(date))) return undefined;
@@ -411,7 +456,7 @@ const NO_START = 1, NO_END = 2;
 /** A pipe table line's cells, as they're written, or undefined where it
  *  hasn't a | at each end but for those `bare` says */
 function pipeCells(line: string, bare = 0): string[] | undefined {
-  const start = line.startsWith('|'), end = /(?<!\\)(?:\\\\)*\|$/.test(line) && line.length > 1;
+  const start = line.startsWith('|'), end = /(?<!\\)\|$/.test(line) && line.length > 1;
   if (start !== !(bare & NO_START) || end !== !(bare & NO_END) || /^\s|\s$/.test(line)) return undefined;
   return line.slice(start ? 1 : 0, end ? -1 : undefined).split(/(?<!\\)\|/);
 }
@@ -419,91 +464,111 @@ function pipeCells(line: string, bare = 0): string[] | undefined {
 const RULE_CELL = /^[ \t]*(:?)-+(:?)[ \t]*$/;
 
 /** The lines of a pipe table with cells of `texts`, laid out as `layout`
- *  says, or undefined where its rule isn't one of the table's */
-function pipeLines(texts: string[][], { rule, wide, pads, bare = 0, counts, past, tails }: PipeLayout): string[] | undefined {
-  const rules = pipeCells(rule, bare);
+ *  says, and each row as its own of `rows` does, or undefined where its rule
+ *  isn't one of the table's */
+function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: tableBare = 0, tail: ruleTail = '' }: PipeLayout, rows: ReadonlyArray<RowLayout | undefined> = []): string[] | undefined {
+  const rules = pipeCells(rule, tableBare);
   if (!rules || texts.some(row => row.length !== rules.length)) return undefined;
   const lines = texts.map((row, r) => {
-    const count = counts?.[r];
+    const { count, past, pads, tail = '', bare = tableBare, indent = '' } = rows[r] ?? {};
     const shown = count !== undefined && row.slice(count).every(text => !text) ? row.slice(0, count) : row;
-    return (bare & NO_START ? '' : '|') + shown.map((text, c) => {
-      let [before, after]: Array<number | string> = text ? [bare & NO_START && c === 0 ? 0 : 1, bare & NO_END && c === shown.length - 1 ? 0 : 1] : [1, 0];
+    return indent + (bare & NO_START ? '' : '|') + shown.map((text, c) => {
+      let [before, after]: CellPad = text ? [bare & NO_START && c === 0 ? 0 : usual[0], bare & NO_END && c === shown.length - 1 ? 0 : usual[1]] : [usual[0], 0];
       if (wide) {
         const space = rules[c].length - getDisplayWidth(text);
         const [, left, right] = RULE_CELL.exec(rules[c])!;
         before = !text ? space : right && !left ? Math.max(1, space - 1) : right ? Math.max(1, Math.floor(space / 2)) : 1;
         after = text ? Math.max(1, space - (before as number)) : 0;
       }
-      [before, after] = pads?.[r + ' ' + c] ?? [before, after];
+      [before, after] = pads?.[c] ?? [before, after];
       const pad = (space: number | string) => typeof space === 'string' ? space : ' '.repeat(Math.max(0, space));
-      return pad(before) + text + pad(after);
-    }).join('|') + (past?.[r] === undefined ? '' : '|' + past[r]) + (bare & NO_END ? '' : '|');
+      // A | right after a backslash is the cell's
+      return pad(before) + text + (pad(after) || (text.endsWith('\\') ? ' ' : ''));
+    }).join('|') + (past === undefined ? '' : '|' + past) + (bare & NO_END ? '' : '|') + tail;
   });
-  const all = [lines[0], rule, ...lines.slice(1)];
-  return tails ? all.map((line, k) => line + (tails[k] ?? '')) : all;
+  return [lines[0], rule + ruleTail, ...lines.slice(1)];
 }
 
-/** How the pipe table on `lines` is laid out, where that isn't as import
- *  would, with a space on each side of each cell */
-function pipeLayoutOf(source: string[]): PipeLayout | undefined {
-  const lines = source.map(line => line.trimEnd());
-  const tails = Object.fromEntries(source.flatMap((line, k) => line === lines[k] ? [] : [[k, line.slice(lines[k].length)]]));
-  const bare = (lines[1]?.startsWith('|') ? 0 : NO_START) | (lines[1]?.endsWith('|') ? 0 : NO_END);
-  const rows = lines.map(line => pipeCells(line, bare));
-  if (rows.length < 2 || !rows.every(row => row !== undefined) || rows[1]!.length !== rows[0]!.length || !rows[1]!.every(cell => RULE_CELL.test(cell))) return undefined;
-  const all = [rows[0]!, ...(rows as string[][]).slice(2)], width = rows[0]!.length;
-  const past = Object.fromEntries(all.flatMap((row, r) => row.length > width ? [[r, row.slice(width).join('|')]] : []));
+/** How the pipe table on `source` is laid out, where that isn't as import
+ *  would, with a space on each side of each cell, and each of its rows that
+ *  isn't as the rest */
+function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLayout | undefined>; cells?: string[][] } {
+  const lines = source.map(line => line.trim()), bares = lines.map(line => (line.startsWith('|') ? 0 : NO_START) | (line.length > 1 && /(?<!\\)\|$/.test(line) ? 0 : NO_END));
+  const bare = bares[1];
+  const read = lines.map((line, k) => pipeCells(line, bares[k]));
+  if (read.length < 2 || !read.every(row => row !== undefined) || read[1]!.length !== read[0]!.length || !read[1]!.every(cell => RULE_CELL.test(cell)) || /^[ \t]/.test(source[1])) return { rows: [] };
+  const all = [read[0]!, ...(read as string[][]).slice(2)], width = read[0]!.length, tails = source.map(spacesAtEnd);
   const cells = all.map(row => row.slice(0, width));
-  const counts = Object.fromEntries(cells.flatMap((row, r) => row.length < rows[0]!.length ? [[r, row.length]] : []));
-  const texts = cells.map(row => Array.from(rows[0]!, (_, c) => (row[c] ?? '').trim()));
-  let best: PipeLayout | undefined;
-  for (const wide of [false, true]) {
-    const layout: PipeLayout = { rule: lines[1], ...wide ? { wide } : {}, ...bare ? { bare } : {}, ...Object.keys(counts).length > 0 ? { counts } : {} };
-    const written = pipeLines(texts, layout)!;
-    if (Object.keys(past).length > 0) layout.past = past;
-    const pads: NonNullable<PipeLayout['pads']> = {};
-    const padOf = (space: string) => /[^ ]/.test(space) ? space : space.length;
-    [written[0], ...written.slice(2)].forEach((line, r) => {
+  const texts = cells.map(row => Array.from(read[0]!, (_, c) => (row[c] ?? '').trim()));
+  const shape = all.map((row, r): RowLayout => {
+    const line = r && r + 1, [indent] = /^[ \t]*/.exec(source[line])!;
+    return {
+      ...tails[line] ? { tail: tails[line] } : {}, ...row.length < width ? { count: row.length } : {}, ...row.length > width ? { past: row.slice(width).join('|') } : {},
+      ...bares[line] !== bare ? { bare: bares[line] } : {}, ...indent ? { indent } : {},
+    };
+  });
+  const padOf = (space: string) => /[^ ]/.test(space) ? space : space.length;
+  const padsOf = (own: string, text: string): CellPad => text ? [padOf(/^\s*/.exec(own)![0]), padOf(own.slice(own.trimEnd().length))] : [padOf(own), 0];
+  // The spaces most of its cells have, but for those at an end with no |
+  const uses = new Map<string, number>();
+  cells.forEach((row, r) => row.forEach((cell, c) => {
+    const own = shape[r].bare ?? bare;
+    if (!texts[r][c] || own & NO_START && c === 0 || own & NO_END && c === row.length - 1) return;
+    const key = JSON.stringify(padsOf(cell, texts[r][c]));
+    uses.set(key, (uses.get(key) ?? 0) + 1);
+  }));
+  const [most] = [...uses].sort(([, a], [, b]) => b - a)[0] ?? ['[1,1]'];
+  const base: PipeLayout = { rule: lines[1], ...bare ? { bare } : {}, ...tails[1] ? { tail: tails[1] } : {} };
+  let best: { table: PipeLayout; rows: Array<RowLayout | undefined>; others: number } | undefined;
+  for (const own of [{}, { wide: true as const }, ...most === '[1,1]' ? [] : [{ pad: JSON.parse(most) as CellPad }]]) {
+    const table: PipeLayout = { ...base, ...own };
+    let others = 0;
+    const written = pipeLines(texts, table, shape.map(({ count, bare }) => ({ count, bare })))!;
+    const rows = [written[0], ...written.slice(2)].map((line, r) => {
+      const pads: Record<string, CellPad> = {}, own = shape[r].bare ?? bare;
       // Not pipeCells, as a cell at an open end can start or end with a space
-      const row = line.slice(bare & NO_START ? 0 : 1, bare & NO_END ? undefined : -1).split(/(?<!\\)\|/);
-      row.forEach((cell, c) => {
-        const own = cells[r][c];
-        if (cell !== own) pads[r + ' ' + c] = texts[r][c] ? [padOf(/^\s*/.exec(own)![0]), padOf(own.slice(own.trimEnd().length))] : [padOf(own), 0];
+      line.slice(own & NO_START ? 0 : 1, own & NO_END ? undefined : -1).split(/(?<!\\)\|/).forEach((cell, c) => {
+        if (cell !== cells[r][c]) pads[c] = padsOf(cells[r][c], texts[r][c]);
       });
+      others += Object.keys(pads).length;
+      const row = { ...shape[r], ...Object.keys(pads).length > 0 ? { pads } : {} };
+      return Object.keys(row).length > 0 ? row : undefined;
     });
-    if (Object.keys(pads).length > 0) layout.pads = pads;
-    if (Object.keys(tails).length > 0) layout.tails = tails;
-    if (!best || Object.keys(pads).length < Object.keys(best.pads ?? {}).length) best = layout;
+    if (!best || others < best.others) best = { table, rows, others };
   }
-  return best!.wide || best!.pads || bare || best!.counts || best!.past || best!.tails || !/^\|(?: :?---:? \|)+$/.test(best!.rule) ? best : undefined;
+  const { table, rows } = best!;
+  return { ...table.wide || table.pad || bare || table.tail || !/^\|(?: :?---:? \|)+$/.test(table.rule) ? { table } : {}, rows, cells: cells.map(row => row.map(cell => cell.trim())) };
 }
 
 /** Writes a block's text, in turn, with its characters, emphasis and code as
  *  the paper has them */
 export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
   const characters = characterWriter(layout?.characters, startsBlock, true), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights);
-  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(code(markdown))), ends)));
+  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(code(withoutLinksByText(markdown)))), ends)));
 }
 
 /** A pipe table as import wrote it, first in `markdown`, before its caption,
- *  laid out and with its characters written as the source's, with the rows,
- *  columns and alignments it has now */
-export function layOutPipeTable(markdown: string, { table: layout = { rule: '' }, ...own }: BlockLayout, startsBlock: (line: string, continues: boolean) => boolean, usual?: UsualEmphasis, asWritten = (text: string, _row: number, _column: number): string => text): string {
+ *  laid out as `layout` says, each row as its own of `rows` does, and with
+ *  its text as `write` has it, with the rows, columns and alignments it has
+ *  now */
+export function layOutPipeTable(markdown: string, layout: PipeLayout = { rule: '' }, rows: ReadonlyArray<BlockLayout | undefined>, write: (cell: string, row: number, column: number) => string): string {
   const all = markdown.split('\n');
   const end = all.findIndex(line => !line.startsWith('|'));
   const lines = end === -1 ? all : all.slice(0, end);
-  const rows = lines.map(line => pipeCells(line));
-  if (rows.length < 2 || rows.some(row => row === undefined)) return markdown;
-  const write = textWriter(own, usual, startsBlock);
-  const texts = [rows[0]!, ...(rows as string[][]).slice(2)].map((row, r) => row.map((cell, c) => asWritten(keepParagraphEdgeWhitespace(write(cell.trim()), true, true).replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|'), r, c)));
+  const cells = lines.map(line => pipeCells(line));
+  if (cells.length < 2 || cells.some(row => row === undefined)) return markdown;
+  const texts = [cells[0]!, ...(cells as string[][]).slice(2)].map((row, r) => row.map((cell, c) => write(cell.trim(), r, c)));
   const alignment = (cell: string) => RULE_CELL.exec(cell)?.slice(1).join();
-  const rules = pipeCells(layout.rule || lines[1], layout.rule ? layout.bare : 0), rule = rows[1]!;
+  const rules = pipeCells(layout.rule || lines[1], layout.rule ? layout.bare : 0), rule = cells[1]!;
   // One with other columns now, in its rule's style
   const alike = rules?.length === rule.length && rules.every((cell, c) => alignment(cell) === alignment(rule[c]));
   const written = alike ? layout.rule || lines[1] : '|' + rule.map(cell => /^\|:?-/.test(layout.rule) ? cell.trim() : cell).join('|') + '|';
-  const laidOut = pipeLines(texts, { ...alike ? layout : {}, rule: written });
+  const laidOut = pipeLines(texts, { ...alike ? layout : {}, rule: written }, alike ? rows.map(row => row?.row) : []);
   return laidOut ? [...laidOut, ...end === -1 ? [] : all.slice(end)].join('\n') : markdown;
 }
+
+/** Text in a cell of a pipe table, whose | don't end it */
+export const inPipeCell = (text: string): string => keepParagraphEdgeWhitespace(text, true, true).replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|');
 
 /** The line ends in `runs`, in order: whether each is a line break, or in
  *  code, how many spaces are after it, which are the code's, null in an
@@ -558,7 +623,7 @@ function afterText(line: string, label: string | undefined, closes = false): str
   if (closes) {
     let from = at;
     while (line[from - 1] === '#') from--;
-    if (from < at && (from === 0 || /[ \t]/.test(line[from - 1]))) at = Math.max(from - 1, 0);
+    if (from < at && (from === 0 || /[ \t]/.test(line[from - 1]))) at = from - spacesAtEnd(line.slice(0, from)).length;
   }
   if (label !== undefined) {
     const text = line.slice(0, at), end = text.length - spacesAtEnd(text).length - label.length - 3;
@@ -664,12 +729,13 @@ function noteDefinitionEnd(lines: readonly string[], start: number): number {
 
 /** The lines between two blocks: blank ones, link definitions, which Word
  *  has only where links go, as they are, and each note's definition as its
- *  label alone, as [^1], but for one no text refers to, which Word hasn't.
+ *  label alone, as [^1], but for one no text refers to, or that another of
+ *  its label replaces (`isReplaced`), which Word hasn't.
  *  Each comment's text in a paragraph of its own, whose lines `comments`
  *  gives by its first, as its ID, as {#1}, and `definitionEnd` where the
  *  link's definition that starts on a line ends. Undefined where one is
  *  something else, or holds a picture's data. */
-function gapOf(lines: readonly string[], placeOf: (name: string, text: string) => string, comments: (line: number) => number | undefined, definitionEnd: (line: number) => number | undefined): string | undefined {
+function gapOf(lines: readonly string[], placeOf: (name: string, text: string) => string, comments: (line: number) => number | undefined, definitionEnd: (line: number) => number | undefined, isReplaced: (line: number) => boolean): string | undefined {
   let gap = '';
   for (let k = 0; k < lines.length; k++) {
     const commentsEnd = comments(k), definition = definitionEnd(k);
@@ -690,7 +756,8 @@ function gapOf(lines: readonly string[], placeOf: (name: string, text: string) =
     const label = NOTE_DEFINITION.exec(lines[k])?.[1];
     if (label !== undefined) {
       const end = noteDefinitionEnd(lines, k);
-      gap += placeOf('^' + label, lines.slice(k, end).map(line => line + '\n').join(''));
+      const text = lines.slice(k, end).map(line => line + '\n').join('');
+      gap += isReplaced(k) ? text : placeOf('^' + label, text);
       k = end - 1;
     } else if (/^[ \t>]*$/.test(lines[k]) || FENCE_LINE.test(lines[k])) gap += lines[k] + '\n';
     else return undefined;
@@ -769,6 +836,22 @@ export function definitionLabels(layouts: DocumentLayout): string[] {
     .flatMap(definition => normalizeReference(/\[((?:[^\[\]\\]|\\.)*)\]:/s.exec(definition)?.[1].replace(/\n[ \t>]*/g, '\n') ?? '') || []);
 }
 
+const WRITTEN_LABELS = new WeakMap<DocumentLayout, Map<string, string>>();
+/** The label of each links' definition the layouts hold, by how it's
+ *  matched, read once for the body and all its notes */
+export function writtenLabels(layouts: DocumentLayout): Map<string, string> {
+  let labels = WRITTEN_LABELS.get(layouts);
+  if (!labels) {
+    labels = new Map([layouts.end, ...layouts.blocks.flatMap(block => [block.above, block.below])]
+      .flatMap(gap => gap?.includes(']:') ? linkDefinitionsIn(gap) : []).flatMap((definition): Array<[string, string]> => {
+        const label = /\[((?:[^\[\]\\\n]|\\.)*)\]:/.exec(definition)?.[1];
+        return label ? [[normalizeReference(label), label]] : [];
+      }));
+    WRITTEN_LABELS.set(layouts, labels);
+  }
+  return labels;
+}
+
 /** The links' definitions in a gap, each with its lines */
 export function linkDefinitionsIn(gap: string): string[] {
   const found: string[] = [];
@@ -778,6 +861,19 @@ export function linkDefinitionsIn(gap: string): string[] {
     if (LINK_DEFINITION.test(line)) found.push(line);
     else if (open && goesOn) found[found.length - 1] += '\n' + line;
     open = goesOn && (open || LINK_DEFINITION.test(line));
+  }
+  return found;
+}
+
+/** The definitions of notes in a gap, which are those no text refers to,
+ *  each with its lines */
+export function noteDefinitionsIn(gap: string): string[] {
+  const lines = gap.split('\n'), found: string[] = [];
+  for (let line = 0; line < lines.length; line++) {
+    if (!NOTE_DEFINITION.test(lines[line])) continue;
+    const end = noteDefinitionEnd(lines, line);
+    found.push(lines.slice(line, end).join('\n').trimEnd());
+    line = end - 1;
   }
   return found;
 }
@@ -846,8 +942,9 @@ function allJoinsOf(lines: readonly string[], start: number, end: number, breaks
       const own = prefix.exec(lines[line])![0];
       return (one > 0 || /[ \t]$/.test(text) ? IN_CODE : '') + '\n' + own.slice(0, own.length - one);
     }
+    // A tab there is text, which Word has
     const spaces = spacesAtEnd(text);
-    return (!one ? spaces : text.endsWith('\\') ? '\\' : / {2,}$/.exec(spaces)?.[0] ?? '') + '\n' + prefix.exec(lines[line])![0];
+    return (!one ? spaces.slice(spaces.lastIndexOf('\t') + 1) : text.endsWith('\\') ? '\\' : / {2,}$/.exec(spaces)?.[0] ?? '') + '\n' + prefix.exec(lines[line])![0];
   });
   const own = breaks.filter(one => one !== null);
   return { joins, usual: joins.every((join, k) => join === (own[k] === true ? '\\\n' + afterBreak : '\n' + standard)) };
@@ -867,6 +964,7 @@ function withoutPrefixes(lines: readonly string[], breaks: readonly LineEnd[], p
 const IN_CODE = '`';
 const MATH_FENCE = '$'.repeat(2);
 
+const isSectionMarker = (token: MdToken): boolean => isCommentAlone(token) && SECTION_MARKER.test(token.runs[0].text.trim());
 const isCommentAlone = (token: MdToken): boolean => token.type === 'paragraph' && token.runs.length === 1 && token.runs[0].type === 'html_comment';
 
 /** The kind of block import would write `token` as */
@@ -924,6 +1022,12 @@ function formsOf(texts: readonly string[]): BlockLayout {
   return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {} };
 }
 
+/** Lines before a quote that are its own, of > alone, before its text */
+const QUOTE_START = /^(?:[ \t]*\n)*(?:[ \t]*>[ \t>]*\n)+$/;
+
+/** What is after a list item's marker where the next item can have it too */
+export const ITEM_SPACE = /^(?: {1,4}|\t)$/;
+
 /** What noteBlockLayouts reads blocks in */
 interface BlockSource {
   /** The lines of the source */
@@ -935,7 +1039,7 @@ interface BlockSource {
   /** The labels of those and of the ones the source is read with */
   labels: readonly string[];
   /** The labels of its notes */
-  notes: Iterable<string>;
+  notes: ReadonlySet<string>;
   /** Gets the source of each note and comment whose place the layouts hold,
    *  by `^` and its label, and `#` and its ID */
   placeTexts: Map<string, string>;
@@ -948,7 +1052,7 @@ interface BlockSource {
   /** The first line after the frontmatter and its blank lines */
   bodyStart?: number;
   /** For a note's, how the paper writes most of its emphasis */
-  inNote?: { emphasis?: UsualEmphasis };
+  inNote?: { emphasis?: UsualEmphasis; label: string };
 }
 
 /**
@@ -981,7 +1085,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
 
   // Where the block before ends, and what its line has up to its text
   let before: { token: MdToken; start: number; end: number; prefix: string } | undefined;
-  const textsOf = new Map<MdToken, string[]>();
+  const textsOf = new Map<MdToken | MdTableRow, string[]>();
   // The end of each paragraph of comments' text since, by its first line
   const comments = new Map<number, number>();
   // Its lines as one text, where a comment's text is looked for in it
@@ -996,10 +1100,12 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     return close === -1 ? undefined : line + text.slice(starts[line], close).split('\n').length;
   };
   const definitionEnds = new Map(definitions.map(([start, end]) => [start, end]));
+  // The line of the last definition of each note, which is the one Word has
+  const lastDefinitions = new Map(lines.flatMap((line, k): Array<[string, number]> => { const label = NOTE_DEFINITION.exec(line)?.[1]; return label === undefined ? [] : [[label, k]]; }));
   const gapFrom = (from: number, to: number) => {
     const at = Array.from({ length: Math.max(0, to - from) }, (_, k) => from + k).filter(line => !added.has(line));
     const past = (end: number | undefined, k: number) => end === undefined ? undefined : k + end - at[k];
-    return gapOf(at.map(line => lines[line]), placeOf, k => past(commentsEnd(at[k]), k), k => past(definitionEnds.get(at[k]), k));
+    return gapOf(at.map(line => lines[line]), placeOf, k => past(commentsEnd(at[k]), k), k => past(definitionEnds.get(at[k]), k), k => at[k] !== lastDefinitions.get(NOTE_DEFINITION.exec(lines[at[k]])![1]));
   };
   // What a paper starts with that export leaves out of a quote, as a table,
   // which any other quote has below the block before it (see noteBelow)
@@ -1015,16 +1121,22 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
   let numbers: Array<number | undefined> = [];
   // The marker and the column of the last item at each level, which import
   // gives the next one too
-  let markersAt: Array<{ mark: string; column: number; text: number }> = [];
+  let markersAt: Array<{ mark: string; space?: string; column: number; text: number }> = [];
   // The lines of each block a list item holds that Word doesn't show
   const hidden = new Set<number>();
   for (const token of tokens) for (const [from, to] of token.itemDropped ?? []) for (let line = lineAt(from); line < lineAt(to); line++) hidden.add(line);
-  /** Notes those before line `to`, and what export leaves out of a quote,
-   *  as below the block before them */
+  /** Notes those before line `to`, what export leaves out of a quote, and
+   *  the quote's lines with no text after its last, as below the block
+   *  before them */
   const noteBelow = (to: number): void => {
     if (!before) return;
     let end = before.end;
-    for (let line = before.end; line < to; line++) {
+    // The lines of a > alone a quote ends with, where no more of it follows
+    if (before.token.type === 'blockquote') {
+      while (end < to && /^[ \t]*>[ \t>]*$/.test(lines[end])) end++;
+      if (/^[ \t]*>/.test(lines[end] ?? '')) end = before.end;
+    }
+    for (let line = end; line < to; line++) {
       const past = commentsEnd(line);
       if (past !== undefined) line = past - 1;
       else if (NOTE_DEFINITION.test(lines[line])) line = noteDefinitionEnd(lines, line) - 1;
@@ -1064,6 +1176,9 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       if (opensAbove !== undefined || closesBelow) token.layout = { ...opensAbove !== undefined ? { opensAbove } : {}, ...closesBelow ? { closesBelow } : {} };
     }
     if (added.has(start)) continue;
+    // The line of a list item's text, which can be after its marker's
+    const textLine = start;
+    if (token.itemLine !== undefined && token.taskChecked === undefined && lineAt(token.itemLine) >= (before ? before.token.type === 'list_item' ? before.start : before.end : bodyStart)) start = lineAt(token.itemLine);
     const isPartOf = (other: MdToken | undefined) => !!token.splitPart && !!other?.splitPart && other.sourceRange?.[0] === range?.[0];
     // One of the blocks a change goes over, which is on lines of its own
     if (token.splitPart && !isPartOf(tokens[k - 1])) {
@@ -1100,10 +1215,14 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     const noteText = (written: string[]) => {
       const texts = part ? written.map(text => part.opener + text + part.closer) : written;
       Object.assign(layout, formsOf(texts));
-      const breaks = token.type === 'table' ? breaksAsWritten(texts) : undefined;
-      if (breaks) layout.breaks = breaks;
       textsOf.set(token, texts);
     };
+    /** Notes how the text of each of a table's rows is written, in its row */
+    const noteRows = (cells: string[][], rows: ReadonlyArray<RowLayout | undefined> = []) => token.rows?.forEach((row, r) => {
+      const breaks = breaksAsWritten(cells[r]), own: BlockLayout = { ...rows[r] ? { row: rows[r] } : {}, ...formsOf(cells[r]), ...breaks ? { breaks } : {} };
+      if (Object.keys(own).length > 0) row.layout = own;
+      textsOf.set(row, cells[r]);
+    });
     /** What is between this part and the one before it (see
      *  BlockLayout.seam), where that isn't a blank line */
     const seamBefore = (): string | undefined => {
@@ -1161,6 +1280,13 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
         layout.above = above;
         hold(from, to);
       }
+    } else if (before && token.type === 'list_item' && isSectionMarker(before.token)) {
+      // In a list that goes on past where a section starts or ends
+      const above = gapFrom(before.end, start);
+      if (above !== undefined) {
+        layout.above = above;
+        hold(before.end, start);
+      }
     } else if (before && !isCommentAlone(token) && !isCommentAlone(before.token)) {
       if (sameLine) {
         if (start === before.start) layout.above = null;
@@ -1172,8 +1298,9 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
         }
         if (indentFrom !== undefined) to = indentFrom;
         const above = gapFrom(before.end, to);
-        const inQuotes = token.type === 'blockquote' && before.token.type === 'blockquote' && !/[^\s>]/.test(above ?? '');
-        if (!inQuotes && above !== undefined && (!above.includes('>') || token.type === 'code_block' || /[^\s>]/.test(above) || !!before.token.layout?.below) && (above !== '\n' || inList && token.listStart && (token.level ?? 1) <= levelOf(before.token)) && !(inList && !inNote && above === '' && !before.token.layout?.below && !(token.listStart && (token.level ?? 1) <= levelOf(before.token)))) {
+        const startsQuote = token.type === 'blockquote' && QUOTE_START.test(above ?? '') && (before.token.type !== 'blockquote' || /^[ \t]*\n/.test(above!));
+        const inQuotes = !startsQuote && token.type === 'blockquote' && before.token.type === 'blockquote' && !/[^\s>]/.test(above ?? '');
+        if (!inQuotes && above !== undefined && (!above.includes('>') || startsQuote || token.type === 'code_block' || /[^\s>]/.test(above) || !!before.token.layout?.below) && (above !== '\n' || inList && token.listStart && (token.level ?? 1) <= levelOf(before.token)) && !(inList && !inNote && above === '' && !before.token.layout?.below && !(token.listStart && (token.level ?? 1) <= levelOf(before.token)))) {
           layout.above = above;
           if (above === '' && (indentFrom !== undefined || !adjoins(blockKindOf(before.token), blockKindOf(token)))) layout.under = blockKindOf(before.token);
           hold(before.end, to);
@@ -1182,7 +1309,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     } else if (before && !sameLine && indentFrom === undefined && !fence) {
       // Beside a comment, whose blank lines export notes with it
       const above = gapFrom(before.end, start);
-      if (above !== undefined && /[^\s>]/.test(above) && fencesOn(above).length === 0 && !TABLE_DIRECTIVE.test(above)) {
+      if (above !== undefined && (/[^\s>]/.test(above) || token.type === 'blockquote' && QUOTE_START.test(above)) && fencesOn(above).length === 0 && !TABLE_DIRECTIVE.test(above)) {
         layout.above = above;
         hold(before.end, start);
       }
@@ -1200,6 +1327,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       const above = bodyStart < from ? gapFrom(bodyStart, from) ?? quotedBefore(from) : undefined;
       if (above) {
         layout.above = above;
+        layout.leads = true;
         hold(bodyStart, from);
       }
     }
@@ -1209,7 +1337,10 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
         layout.above = lines.slice(0, start).map(line => line + '\n').join('');
         hold(0, start);
       }
-      else if (end > start + 1) layout.above = null;
+      else {
+        if (end > start + 1) layout.above = null;
+        if (inNote.label !== ' ') layout.label = inNote.label;
+      }
     }
     // A table's directives, which are between it and the block before
     if (isCommentAlone(token) && TABLE_DIRECTIVE.test(lines[start]) && end === start + 1) continue;
@@ -1250,24 +1381,31 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
         const open = last && /[-*+]/.test(last.mark) === (number === undefined) ? last : undefined;
         const column = open && open.column >= parent && open.column < Math.min(parent + 4, open.text) ? open.column : parent;
         const indent = sameLine ? '' : tabs ? '\t'.repeat(level - 1) : ' '.repeat(column);
-        const own = indent + (number === undefined ? open?.mark ?? bullet : number + (open?.mark ?? delimiter)) + (tabs ? '\t' : ' ') + box;
+        // As import writes it after the item before it, and as it would where
+        // someone deletes that one
+        const asAfter = (item: typeof open, indent: string) => indent + (number === undefined ? item?.mark ?? bullet : number + (item?.mark ?? delimiter)) + (item?.space ?? (tabs ? '\t' : ' ')) + box;
+        const own = asAfter(open, indent), first = asAfter(undefined, sameLine || tabs ? indent : ' '.repeat(parent));
         const isEmpty = token.runs.length === 0 && token.taskChecked === undefined;
         // With nothing else on its line, as a quote in it
         const alone = !text.slice(written.length).trim();
         // In a note, Word has it as a paragraph
         if (inNote) layout.first = written;
-        else if (isEmpty ? alone ? text.slice(0, end === start + 1 ? undefined : written.length) !== own.trimEnd() : written.trimEnd() !== own.trimEnd() : written !== own) {
+        // With its own number at the start of a section, or after one
+        else if (number !== undefined && before && isSectionMarker(before.token)) layout.first = written;
+        else if (isEmpty ? alone ? text.slice(0, end === start + 1 ? undefined : written.length) !== own.trimEnd() : written !== own || written !== first : written !== own || written !== first) {
           layout.first = number !== undefined && marker[2].slice(0, -1) === String(number) ? marker[1] + '#' + marker[2].slice(-1) + written.slice(marker[1].length + marker[2].length) : written;
         }
-        const next = tokens[k + 1]?.sourceRange;
-        const rest = isEmpty && !(next && lineAt(next[0]) === start) ? text.slice(written.length).trimEnd() : '';
+        if (textLine > start) layout.hidden = lines.slice(start, textLine).join('\n').slice((sameLine ? before!.prefix.length : 0) + written.length) + '\n' + /^[ \t]*(?:#{1,6}[ \t]+)?/.exec(lines[textLine])![0];
+        const next = tokens[k + 1]?.itemLine ?? tokens[k + 1]?.sourceRange?.[0];
+        const rest = isEmpty && !(next !== undefined && lineAt(next) === start) ? text.slice(written.length).trimEnd() : '';
         if (rest) layout.hidden = rest;
         prefix = (sameLine ? before!.prefix : '') + written;
         const at = columnOf((sameLine ? before!.prefix : '') + marker[1]);
-        markersAt = [...markersAt.slice(0, level - 1), { mark: marker[2].slice(-1), column: at, text: at + columnOf(marker[2] + marker[3]) }];
+        markersAt = [...markersAt.slice(0, level - 1), { mark: marker[2].slice(-1), space: ITEM_SPACE.test(marker[3]) ? marker[3] : open?.space, column: at, text: at + columnOf(marker[2] + marker[3]) }];
         // An item with no text of its own has its text one column past its marker
         columns = [...columns.slice(0, level - 1), columnOf((sameLine ? before!.prefix : '') + marker[1] + marker[2]) + (columnOf(marker[3]) || 1)];
         numbers = [...numbers.slice(0, level - 1), number];
+        if (textLine > start) [start, prefix] = [textLine, layout.hidden!.slice(layout.hidden!.lastIndexOf('\n') + 1)];
       }
     } else if (token.listContinuation) {
       columns = columns.slice(0, token.listContinuation.level);
@@ -1292,7 +1430,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     // Raw HTML's lines are its text
     const isHtml = isCommentAlone(token) || token.runs.length > 0 && token.runs.every(run => run.rawHtml);
     if (!isHtml && (token.type === 'paragraph' || token.type === 'list_item' || token.type === 'heading')) {
-      const underlined = token.type === 'heading' && !/^ {0,3}#/.test(lines[start]);
+      const { underlined } = token;
       if (token.type === 'heading') {
         const written = underlined ? /^[ \t]*/.exec(text)![0] : /^ {0,3}#{1,6}[ \t]*/.exec(text)![0];
         if (inNote || written !== '#'.repeat(token.level ?? 1) + ' ') layout.first = written;
@@ -1303,15 +1441,15 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       }
       const textEnd = underlined ? end - 1 : end;
       const last = lines[textEnd - 1];
-      const after = token.type === 'heading' && !underlined ? afterText(text, token.headingLabel, true)
-        : afterText(last, token.headingLabel) + (underlined ? '\n' + lines[end - 1] : '');
+      const closes = !underlined && (token.type === 'heading' || /#[ \t]+$/.test(layout.first ?? ''));
+      const after = afterText(closes ? text : last, token.headingLabel, closes) + (underlined ? '\n' + lines[end - 1] : '');
       if (after && !(token.type === 'list_item' && token.runs.length === 0)) layout.after = after;
       const first = sameLine ? text.slice(prefix.length - before!.prefix.length) : prefix ? lines[start].slice(prefix.length) : lines[start].slice(layout.first?.length ?? (token.type === 'heading' ? (token.level ?? 1) + 1 : indent.length));
       // Raw HTML's around its images are line breaks in Word
       const besideImages = token.runs.every(run => run.rawHtml || run.type === 'image' && run.imageSyntax === 'html');
       const breaks = besideImages ? Array.from({ length: textEnd - start - 1 }, () => true) : lineEndsAmong(token.runs, lines.slice(start, textEnd));
       const own = [first, ...withoutPrefixes(lines.slice(start + 1, textEnd), breaks, /^[ \t]*/)].join('\n');
-      noteText([token.type === 'heading' && !underlined ? own.slice(0, own.length - after.length) : own]);
+      noteText([closes ? own.slice(0, own.length - after.length) : own]);
       const joins = joinsOf(lines, start, textEnd, breaks, /^[ \t]*/, indent);
       if (joins) layout.joins = joins;
       if (joinPart(allJoinsOf(lines, start, textEnd, breaks, /^[ \t]*/, indent))) {
@@ -1330,13 +1468,14 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (token.type === 'code_block') {
       const code = token.runs[0]?.text ?? '';
       const codeLines = code.split('\n').slice(0, code.endsWith('\n') ? -1 : undefined), language = token.language ?? '';
+      if (language) layout.language = language;
       let codeEnd = end;
       while (codeEnd > start + 1 && !lines[codeEnd - 1].trim() && codeEnd - start > codeLines.length + (/^[ \t>]*(?:`{3}|~{3})/.test(lines[start]) ? 1 : 0)) codeEnd--;
       const fence = fenceOf(lines.slice(start, codeEnd), codeLines, language, codeBlockMarkdown(codeLines, language));
       if (fence) layout.fence = fence;
     }
     if (token.type === 'hr') {
-      const written = lines[start].trimEnd();
+      const written = lines[start];
       if (written !== '---') layout.first = written;
     }
     if (token.type === 'blockquote' && before && !sameLine) {
@@ -1349,12 +1488,14 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       }
     }
     // Not an alert's with text on its marker's line
-    const quoteStart = token.type !== 'blockquote' ? undefined : !token.alertLead ? start : /\]\s*$/.test(lines[start]) ? start + 1 : undefined;
+    const quoteStart = token.type !== 'blockquote' ? undefined : !token.alertLead ? start : /\]\s*\\?$/.test(lines[start]) ? start + 1 : undefined;
     if (token.alertLead) {
-      const written = ALERT_LINE.exec(lines[start])?.[0];
-      const standard = (token.listContinuation ? indent : '') + '> '.repeat(token.level ?? 1) + toGfmAlertMarker(token.alertType!);
-      if (written !== undefined && written !== standard + (written === lines[start] ? '' : ' ')) layout.alert = written;
+      const line = sameLine ? text : lines[start], written = ALERT_LINE.exec(line)?.[0];
+      const standard = (token.listContinuation && !sameLine ? indent : '') + '> '.repeat(token.level ?? 1) + toGfmAlertMarker(token.alertType!);
+      if (written !== undefined && written !== standard + (written === line ? '' : ' ')) layout.alert = written;
     }
+    // What its first line has before its text
+    const quoteMarks = quoteStart === undefined || quoteStart === end ? '' : /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})(?:[ \t]+|$))*(?:(?<=[-+*.)][ \t]+)\[[ xX]\][ \t]+)?/.exec(sameLine && quoteStart === start ? text : lines[quoteStart])![0];
     const quotedCode = quoteStart === start && /^[ \t>]*(?:`{3,}|~{3,})/.test(lines[start]);
     if (quotedCode) {
       const code = token.runs.map(run => run.type === 'hardbreak' ? '\n' : run.text).join('').split('\n');
@@ -1364,18 +1505,19 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     } else if (quoteStart !== undefined && quoteStart < end) {
       const standard = (token.listContinuation ? indent : '') + '> '.repeat(token.level ?? 1);
       const own = sameLine && quoteStart === start;
-      const written = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})(?:[ \t]+|$))*/.exec(own ? text : lines[quoteStart])![0];
-      if ((inNote || written !== (own ? standard.trimStart() : standard)) && token.runs.length > 0 && !startsWithSpace) layout.first = written;
-      const after = spacesAtEnd(lines[end - 1]);
+      if ((inNote || quoteMarks !== (own ? standard.trimStart() : standard)) && token.runs.length > 0 && !startsWithSpace) layout.first = quoteMarks;
+      const textEnd = end - (token.underlined ? 1 : 0);
+      const after = afterText(lines[textEnd - 1], undefined, !token.underlined && /#[ \t]+$/.test(quoteMarks)) + (token.underlined ? '\n' + lines[end - 1] : '');
       if (after) layout.after = after;
-      const joins = joinsOf(lines, quoteStart, end, lineEndsAmong(token.runs, lines.slice(start, end)).slice(quoteStart - start), /^[ \t>]*/, inNote ? '' : standard, inNote ? '' : standard);
+      const joins = joinsOf(lines, quoteStart, textEnd, lineEndsAmong(token.runs, lines.slice(start, textEnd)).slice(quoteStart - start), /^[ \t>]*/, inNote ? '' : standard, inNote ? '' : standard);
       if (joins) layout.joins = joins;
     }
     if (token.type === 'blockquote') {
-      const own = [lines[start].replace(/^[ \t>]*/, ''), ...withoutPrefixes(lines.slice(start + 1, end), lineEndsAmong(token.runs, lines.slice(start, end)), /^[ \t>]*/)].join('\n').replace(/^\[![A-Za-z]+\]\s*/, '');
+      const textEnd = end - (token.underlined ? 1 : 0), breaks = lineEndsAmong(token.runs, lines.slice(start, textEnd));
+      const own = [quoteStart === start ? (sameLine ? text : lines[start]).slice(quoteMarks.length) : lines[start].replace(/^[ \t>]*/, ''), ...withoutPrefixes(lines.slice(start + 1, textEnd), breaks, /^[ \t>]*/)].join('\n').replace(token.alertLead ? /^\[![A-Za-z]+\]\s*/ : '', '');
       noteText([own]);
       const standard = inNote ? '' : (token.listContinuation ? indent : '') + '> '.repeat(token.level ?? 1), from = quoteStart ?? start;
-      if (joinPart(allJoinsOf(lines, from, end, lineEndsAmong(token.runs, lines.slice(start, end)).slice(from - start), /^[ \t>]*/, standard, standard))) {
+      if (joinPart(allJoinsOf(lines, from, textEnd, breaks.slice(from - start), /^[ \t>]*/, standard, standard))) {
         before = { token, start, end, prefix };
         continue;
       }
@@ -1398,7 +1540,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       let last = start;
       while (last < lines.length && /^[ \t]*[+|]/.test(lines[last])) last++;
       const cells = last > start ? readGridTableCells(lines.slice(start, last)) : undefined;
-      if (cells) noteText(cells.flat());
+      if (cells && cells.length === token.rows?.length) noteRows(cells);
     }
     // The indent of its lines, as in a list item, which Word has it after
     let tableIndent = token.type === 'table' ? /^[ \t]*/.exec(lines[start])![0] : '';
@@ -1415,11 +1557,9 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (tableIndent) layout.first = tableIndent;
     if (token.type === 'table' && token.sourceFormat === 'pipe') {
       const rows = lines.slice(start, start + (token.rows?.length ?? 0) + 1).map(line => line.startsWith(tableIndent) ? line.slice(tableIndent.length) : line);
-      const table = pipeLayoutOf(rows), trimmed = rows.map(line => line.trimEnd());
-      if (table) layout.table = table;
-      const bare = (trimmed[1]?.startsWith('|') ? 0 : NO_START) | (trimmed[1]?.endsWith('|') ? 0 : NO_END);
-      const cells = trimmed.map(line => pipeCells(line, bare));
-      if (cells.every(row => row !== undefined)) noteText(cells.filter((_, r) => r !== 1).flatMap(row => row!.slice(0, cells[1]!.length)).map(cell => cell.trim()));
+      const table = pipeLayoutOf(rows);
+      if (table.table) layout.table = table.table;
+      if (table.cells) noteRows(table.cells, table.rows);
     }
     if (Object.keys(layout).length > 0) token.layout = { ...token.layout, ...layout };
     before = { token, start, end, prefix };

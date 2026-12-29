@@ -259,7 +259,8 @@ export function formatHighlightAt(state: InlineState, start: number): FormatHigh
   if (!ends) memo.endsByMax.set(max, ends = new Map());
   const search = memo;
   const contentEnd = closingHighlightMarker(src, start + 2, max, ends, () => search.unbraced ??= unbracedEquals(src));
-  if (contentEnd === -1) return undefined;
+  // One of nothing, as ====, is text, which Word would lose
+  if (contentEnd <= start + 2) return undefined;
   let end = contentEnd + 2;
   let color: string | undefined;
   // The {x} of a resolved comment right after it is no color

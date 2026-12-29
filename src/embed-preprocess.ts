@@ -1280,8 +1280,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     const end = closingBlockAtEnd(body);
     const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
     const yaml = markdown.slice(0, bodyStart);
-    // On lines of its own, also where text is added in Word to a file that ends with it
-    const frontmatter = !yaml || yaml.endsWith('\n') ? yaml && yaml + /^(?:[ \t]*\n)*/.exec(body)![0] : yaml + '\n';
+    const frontmatter = yaml && (yaml.endsWith('\n') ? yaml + /^(?:[ \t]*\n)*/.exec(body)![0] : yaml);
     const start = yaml ? '' : /^(?:[ \t]*\n)*/.exec(body)![0], after = afterLastLine(body) ?? '\n';
     const form: SectionFile = { ...fileFormOf(whole), ...start ? { start } : {}, ...after !== '\n' ? { end: after } : {} };
     return { markdown: section, frontmatter, file: form, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
