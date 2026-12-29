@@ -2510,6 +2510,48 @@ x[^1]\n\n[^1]: A {#1}a{/1} and {#2}b{/2}.\n\n    {#1>>One<<} {#2>>Two<<}
 > A {#1}a{/1}.\n>\n> {#1>>One\n>\n> two<<}\n>\n> More.
 > A {#1}a{/1}.\n>\n> {#2>>lone<<}\n>\n> {#1>>One<<}\n>\n> More.
 
+#: Notes after web addresses, prices before line breaks, comments in changes and on part of a highlight
+See https://doi.org/x.[^1]\n\n[^1]: Note.
+See https://doi.org/x[^1] and more.\n\n[^1]: Note.
+See https://doi.org/x...[^1]\n\n[^1]: Note.
+See (https://doi.org/x).[^1]\n\n[^1]: Note.
+See https://doi.org/a_(b).[^1]\n\n[^1]: Note.
+See https://e.org[^1], https://e.org/[^1] and www.\n\n[^1]: Note.
+See https://e.org/a?b=[c][^1]\n\n[^1]: Note.
+Mail a@b.org.[^1]\n\n[^1]: Note.
+*https://e.org/x.*[^1]\n\n[^1]: Note.
+https://e.org/x,[^1] and\n\n[^1]: Note.
+https://e.org/x.[^1][^2]\n\n[^1]: Note.\n\n[^2]: Two.
+https://e.org/x[1] and https://e.org/x[a]b
+<https://e.org/x>.[^1]\n\n[^1]: Note.
+It cost $6,\\n$\alpha$ more.
+It cost $6\\n$\alpha$ more.
+It cost $6,\\nand $7.
+> It cost $6,\\n> $\alpha$ more.
+| $6 | $a$ |\n|---|---|\n| b | c |
+A {++{#1}one{/1}{#1>>n<<}++} x.
+A {++see {#1}one{/1}{#1>>n<<}++} x.
+A {++see {#1}one{/1}{#1>>n<<} b++} x.
+A {++{==one==}{>>n<<}++} x.
+{==A {++one++}==}{>>n<<} x.
+{#1}{++one++}{/1}{#1>>n<<}
+A {--{#1}one{/1}{#1>>n<<}--} x.
+A {++one {>>n<<} two++} x.
+A {++{#1}*one* two{/1}{#1>>n<<}++}{@Ann} x.
+[A {==B==}{>>c<<} e](u "t")
+[A {==B==}{>>c<<} e](u "t") and [b](v 'q')
+A [{++one++} {==two==}{>>x<<}](u "t").
+==see {#1}a{/1}{#1>>n<<}==
+==see {#1}a{/1}{#1>>n<<} b==
+==see {==a==}{>>n<<} b==
+==see {==a==}{>>n<<}=={green} and ==b=={green}
+=={#1}a{/1} b=={blue} and {#1>>n<<}
+==see {>>n<<} b==
+==[a](u) {==b==}{>>n<<}==
+{==see ==a== b==}{>>n<<}
+==a== ==b== {==c==}{>>n<<}
+| ==a {==b==}{>>n<<}== | ==c== |\n|---|---|\n| ==d== | ==e {#1}f{/1}{#1>>x<<}== |
+**==a {==b==}{>>n<<} c==**
 #: Characters of two halves, labels right after a heading, and more
 A `😀\nx` b
 `a\n😀\nb` and `` c`😀\nd ``
@@ -2547,3 +2589,66 @@ x[^1]\n\n[^1]: {#1}a{/1} {#2}b{/2}\n\n    {#1>>X<<}   {#2>>Y\n    Z\n    V<<}\n\
 1. a\n\n2. b\n\n{#l>>c<<}\n\n3. c
 1. a\n\n{#l>>c<<}\n\n[r]: /u\n\n1. b
 1) a {#1}x{/1}\n\n{#1>>c<<}\n\n2) c\n3) d
+
+#: Links with a title, and a comment on part of them
+[{==a==}{>>c<<} b](u "t")
+[{==a==}{>>c<<}](u "t")
+[{#1}a{/1}{#1>>c<<} b](u "t")
+[a](u "t"){>>c<<}[b](u)
+[a](u){>>c<<}[b](u)
+==a=={>>c<<}==b==
+[a {==b==}{>>c<<}][]\n\n[a b]: /u
+[a {==b==}{>>c<<}]( u )
+{==[a](u "t")==}{>>c<<}
+[a](u)[b](u "t")
+[a {==b==}{>>c<<}](u)[e](u "T")
+[a {==b==}{>>c<<} d](u "T") and [a {==b==}{>>c<<} d](u)
+
+#: Links in pieces, and equations with emphasis around one
+[a {==b==}{>>c<<}][r]\n\n[r]: /u
+[a {==b==}{>>c<<} d][r]\n\n[r]: /u "t"
+[{==a==}{>>c<<} b][r]\n\n[r]: /u
+[a {==b==}{>>c<<}](u "T")[e](u)
+~~$2$~~$3$
+$x$*$y$*
+**$x$**$y$ and $a$~~$b$~~
+**$x$**~~$y$~~
+[a {==b==}{>>c<<}][r] and [r][r]\n\n[r]: /u
+[a{>>c<<}b](u "t") [d](u)
+[a{>>c<<}b](u "t")[d](u)
+[a{>>c<<}b](u)[d](u "t")
+[a {++b++} c](u "t")
+[a {--b--}{++c++} d][r]\n\n[r]: /u "t"
+[a `b` {~~c~>d~~}](u "t") {==[a](u 't')==}{>>c<<}
+{++[a](u "t")++} and {--[a][r]--}\n\n[r]: /u
+| [a {==b==}{>>c<<}](u "t") |\n|---|\n| [a {#1}b{/1}{#1>>c<<}][r] |\n\n[r]: /u
+[![x](a.png) {==b==}{>>c<<}](u "t")
+[a {==b==}{>>c<<}][A b]\n\n[a b]: /u
+[a](u "t"){++[b](u "t")++}
+[**a**](u "t")
+
+#: An address before a note there is none of, and equations with emphasis around one
+We found ~~$p < .05$~~$p < .01$ here.
+We found $p < .01$~~$p < .05$~~ here.
+The vector **$x$**$_i$ here.
+See https://doi.org/x.[^2] More.
+See https://doi.org/x[^todo] More.
+- See https://doi.org/x.[^2]
+See https://e.org/?re=[^a-z] More.
+| https://e.org/x.[^2] |\n|---|\n| b |
+**https://e.org/x**[^2] More.
+x[^1]\n\n[^1]: See https://e.org/x.[^2]
+(https://e.org/x)[^2] More.
+[{==a==}{>>c<<} b][r]\n\n[r]: /u "T"
+
+#: Emphasis after an address before a note there is none of
+a https://e.com/d.[^9] __b__ **c** **d**
+a https://e.com/d __b__ **c** **d**
+a https://e.com/d.[^1] __b__ **c** **d**\n\n[^1]: N
+a [https://e.com/d](https://e.com/d).[^9] __b__ **c** **d**
+a [https://e.com/d](https://e.com/d) __b__ **c** **d**
+a https://e.com/d.[^9] *b _c_*
+a https://e.com/d *b _c_*
+a [^9] *b _c_*
+[u](https://e.com/d).[^9] *b _c_*
+a https://e.com/d.[^9] `` b ``

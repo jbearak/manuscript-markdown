@@ -259,9 +259,8 @@ describe('an edit in Word changes only what was edited', () => {
     const lost: Array<{ paper: string; edit: string; words: string[] }> = [];
     let n = 0;
     // Import leaves out the bibliography, which export writes, with what's typed
-    // in it, text joined to a cross-reference can go on its label, and two
-    // equations with nothing between them come back as one with $ in it
-    const papers = fc.sample(randomPaper, { numRuns: 60, seed: 20_260 }).map(paper => paper.replace(/\[[^\[\]]*@[^\[\]]*\]/g, 'cited').replace(/@(?:tbl|fig)-a/g, 'it').replace(/\$ \$/g, '$ and *so* $'));
+    // in it, and text joined to a cross-reference can go on its label
+    const papers = fc.sample(randomPaper, { numRuns: 60, seed: 20_260 }).map(paper => paper.replace(/\[[^\[\]]*@[^\[\]]*\]/g, 'cited').replace(/@(?:tbl|fig)-a/g, 'it'));
     for (const paper of papers) {
       const zip = await JSZip.loadAsync(await toWord(paper)), xml = await zip.file('word/document.xml')!.async('string');
       const start = xml.indexOf('<w:body>') + '<w:body>'.length, end = xml.lastIndexOf('<w:sectPr');
@@ -386,6 +385,14 @@ describe('an edit in Word changes only what was edited', () => {
     ['a cell of an HTML table emptied', '<table>\n  <tr>\n    <td>\n      a\n    </td>\n    <td>\n      b\n    </td>\n  </tr>\n</table>\n', rows(own => { own[0] = own[0].replace(/<w:r><w:t>a<\/w:t><\/w:r>/, ''); }), '<table>\n  <tr>\n    <td></td>\n    <td>\n      b\n    </td>\n  </tr>\n</table>\n'],
     ['a paragraph added to a cell that holds a comment\'s text', '{#1}a{/1}\n\n| b{#1>>note<<} |\n|---|\n\nAfter.\n', rows(own => { own[0] = own[0].replace('</w:tc>', '<w:p><w:r><w:t>new</w:t></w:r></w:p></w:tc>'); }),
       '{#1}a{/1}\n\n<table>\n  <tr>\n    <th>\n      <p>b</p>\n      <p>new</p>\n    </th>\n  </tr>\n</table>\n\n{#1>>note<<}\n\nAfter.\n'],
+    ['the text between two equations deleted', 'a $x$ $\\alpha$ $y$ b\n', blocks => { blocks[0] = blocks[0].replaceAll('<w:r><w:t xml:space="preserve"> </w:t></w:r>', ''); }, 'a $x\\alpha y$ b\n'],
+    ['the same after a number, which then is no price', 'a $2$ $ x $ b\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t xml:space="preserve"> </w:t></w:r>', ''); }, 'a $2{} x $ b\n'],
+    ['the space between a link with a comment and one with a title deleted', '[a {==b==}{>>c<<}](u) [e](u "T")\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t xml:space="preserve"> </w:t></w:r>', ''); }, '[a {==b==}{>>c<<}](u)[e](u "T")\n'],
+    ['the space between a link with a title and one without deleted', '[a{>>c<<}b](u "t") [d](u)\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t xml:space="preserve"> </w:t></w:r>', ''); }, '[a{>>c<<}b](u "t")[d](u)\n'],
+    ['the space between an equation struck out and the next deleted', 'a ~~$2$~~ $3$ b\n', blocks => { blocks[0] = blocks[0].replace(/(<\/m:oMath>(?:<w:bookmark[^>]*>)*)<w:r><w:t xml:space="preserve"> <\/w:t><\/w:r>/, '$1'); }, 'a ~~$2$~~$3$ b\n'],
+    ['a [^2] of no note typed after a web address', 'See https://e.org/x. More.\n', blocks => { blocks[0] = blocks[0].replace('. More', '.[^2] More'); }, 'See https://e.org/x.[^2] More.\n'],
+    ['a [^1] typed after a web address, where there is such a note', 'See https://e.org/x. More.[^1]\n\n[^1]: N.\n', blocks => { blocks[0] = blocks[0].replace('. More', '.[^1] More'); }, 'See [https://e.org/x](https://e.org/x).\\[^1] More.[^1]\n\n[^1]: N.\n'],
+    ['the text between an equation and an exponent deleted', 'a $x$ $^2$ b\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t xml:space="preserve"> </w:t></w:r>', ''); }, 'a $x{}^2$ b\n'],
     ['a word deleted that made text no definition', '[P]: A B:\n', blocks => { blocks[0] = blocks[0].replace('A B:', 'A:'); }, '\\[P]: A:\n'],
     ['a word before a link with a comment on part of it', 'See [the {==table==}{>>Which?<<} here](https://e.com).\n', blocks => { blocks[0] = blocks[0].replace('See ', 'Read '); }, 'Read [the {==table==}{>>Which?<<} here](https://e.com).\n'],
     ['the header of an HTML table deleted', '<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>\n', rows(own => own.splice(0, 1)), '<table><tbody><tr><td>A</td></tr></tbody></table>\n'],
@@ -468,6 +475,14 @@ describe('how a Word file says a paper is laid out', () => {
     expect(came).toBe(usual);
   });
 
+  it('is read in time in line with how many equations have nothing between them', async () => {
+    const equation = '<m:oMath><m:r><m:t>' + 'x'.repeat(64) + '</m:t></m:r></m:oMath>', docx = await toWord('End.\n');
+    expect(await growthOverSixteenfoldAsync(async n => {
+      const joined = await edited(docx, xml => xml.replace('<w:r><w:t>End.</w:t></w:r>', () => equation.repeat(n)));
+      return fastestRunAsync(() => back(joined));
+    }, 1000)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+
   it.each([['is written', false], ['is read', true]])('%s in time in line with a paper\'s length', async (_name, reads) => {
     const block = 'Text __of__ a\nparagraph\\* with [a link][s], `code`, ==a highlight==, $x$ and {++a change++}.[^s]\n\n\n* a\n* b\n\n|a|b|\n|--|--|\n|c|d|\n\n';
     // Each with a link and a note of its own
@@ -495,6 +510,7 @@ describe('how a Word file says a paper is laid out', () => {
     ['spaces in a comment\'s range', n => '{#1}a' + ' '.repeat(20 * n) + 'b{/1}{#1>>c<<}\n'],
     ['headings in a note\'s item', n => 'x[^1]\n\n[^1]: - a\n' + '      # b\n'.repeat(n)],
     ['comments on part of links', n => '[a {==b==}{>>c<<} d](https://e.com) e '.repeat(n) + 'end'],
+    ['a change with a comment', n => '{++{#1}x{/1}{#1>>c<<}' + ' *a* b'.repeat(n) + '++}'],
     ['spaces after a link', n => '[a]:' + ' '.repeat(20 * n) + 'b c\n\n[a]: /x\n'],
     ['cells of an HTML table', n => '<table>\n' + Array.from({ length: n }, (_, k) => '<tr><td>' + fc.sample(fc.string({ unit: fc.constantFrom(...'abcdefgh ') , minLength: 300, maxLength: 300 }), { numRuns: 1, seed: k })[0] + '</td></tr>\n').join('') + '</table>'],
   ])('is written and read in time in line with the length of a paragraph of %s', async (_name, of) => {

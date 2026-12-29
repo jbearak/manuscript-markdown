@@ -2652,6 +2652,19 @@ function takeHeadingLabel(heading: MdToken, markdown: string): void {
   if (text?.type === 'text' && !text.code) text.text = text.text.trimEnd();
 }
 
+/** The longest text after a link's text that each of its runs has, as each
+ *  has one of its own in Markdown until import joins them */
+const MAX_TAIL = 1000;
+
+/** Gives each run of a link, from `start` in `runs`, what's after the link's
+ *  text, as Word gets a hyperlink on each side of a comment in it */
+function tailOnRuns(runs: MdRun[], start: number, linkTail: string, linkDefinition: string | undefined): void {
+  const tail = { linkTail, ...linkDefinition === undefined ? {} : { linkDefinition } };
+  const tailed = (run: MdRun): MdRun => run.type === 'critic_highlight' && run.innerRuns ? { ...run, innerRuns: run.innerRuns.map(tailed) }
+    : { ...run, ...tail };
+  for (let k = start; k < runs.length; k++) if (runs[k].href) runs[k] = tailed(runs[k]);
+}
+
 const LABELS = new WeakMap<Record<string, unknown>, string[]>();
 /** The labels of the document's `linkDefinitions` and a note's `own`, the
  *  same array where it has none */
@@ -4018,6 +4031,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         linkIn = currentHref === '' ? formatBits(formatStack) : undefined;
         break;
       case 'link_close':
+        if (currentHref && linkTail !== undefined && /^(?:[([]|$)/.test(linkTail) && linkTail.length <= MAX_TAIL) tailOnRuns(runs, linkStartIndex, linkTail, linkDefinition);
         currentHref = undefined;
         if (runs.length > linkStartIndex) runs[linkStartIndex] = { ...runs[linkStartIndex], linkStart: true, ...linkIn ? { linkIn } : {}, ...linkTail === undefined ? {} : { linkTail }, ...linkDefinition === undefined ? {} : { linkDefinition } };
         break;

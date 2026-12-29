@@ -97,7 +97,7 @@ function isInsideDollarMathAt(content: string, offset: number, codeRegions: Arra
       continue;
     }
     if (runLength === 1 && ((i > 0 && /\w/.test(content.charAt(i - 1))) ||
-        /^\d[\d,.]*(?:\s|$)/.test(content.slice(i + 1)))) continue;
+        /^\d[\d,.]*(?:\s|$|\\(?:\r?\n|$))/.test(content.slice(i + 1)))) continue;
 
     const delimiterLength = runLength as 1 | 2;
     const close = findClose(i + delimiterLength, delimiterLength);

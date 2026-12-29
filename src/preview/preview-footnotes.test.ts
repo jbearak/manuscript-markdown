@@ -35,6 +35,19 @@ describe('notes in the preview', () => {
     expect(render(back.markdown)).toContain('<p>Revised text</p>');
   });
 
+  test.each(['https://doi.org/x.[^1]', 'https://doi.org/x[^1] b', 'https://doi.org/a_(b),[^1]', '(https://doi.org/x).[^1]'])('come after a web address, in Word too: %s', async text => {
+    const markdown = 'See ' + text + '\n\n[^1]: Note.\n', html = render(markdown);
+    expect(listed(html)).toEqual([['1', '1']]);
+    const href = /https:\/\/doi\.org\/(?:a_\(b\)|x)/.exec(text)![0];
+    expect(html).toContain('<a href="' + href + '">');
+    const { docx, warnings } = await convertMdToDocx(markdown);
+    expect(warnings).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    expect(await zip.file('word/_rels/document.xml.rels')!.async('string')).toContain('Target="' + href + '"');
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('<w:footnoteReference ');
+    expect((await convertDocx(docx)).markdown).toBe(markdown);
+  });
+
   test('keeps reference links local to each note through a Word edit', async () => {
     const markdown = [
       '[Body][local] and [Global][site]. A[^a] B[^b].',

@@ -2421,16 +2421,15 @@ describe('a highlight inside an equation', () => {
 
   // In a highlight, which an equation with a highlight inside doesn't take,
   // it's split at its CriticMarkup, as on main, and each piece takes the
-  // highlight around it. The pieces come back side by side, as $a$$b$,
-  // which export reads as one equation, a$$b, as on main, whose dollar
-  // signs come back as \$
+  // highlight around it. The pieces come back as one equation, as Word
+  // shows them.
   test.each([
-    ['a green highlight', 'A ==$a{==b==}c$=={green} B.\n', ['a', 'b', 'c'].map(t => marked(t).replace('yellow', 'green')), 'A ==$a$$b$$c$=={green} B.\n', 'A ==$a\\$\\$b\\$\\$c$=={green} B.\n'],
-    ['a highlight', 'A ==$a{==b==}c$== B.\n', ['a', 'b', 'c'].map(marked), 'A ==$a$$b$$c$== B.\n', 'A ==$a\\$\\$b\\$\\$c$== B.\n'],
-    ['a highlight, beside an insertion', 'A ==$a{==b==}{++c++}d$== B.\n', [marked('a'), marked('b'), run('c'), marked('d')], 'A ==$a$$b$=={++$c$++}==$d$== B.\n', 'A ==$a\\$\\$b$=={++$c$++}==$d$== B.\n'],
-  ])('in %s, is split at its CriticMarkup, as on main, and comes back, and again', async (_name, markdown, omml, back, again) => {
+    ['a green highlight', 'A ==$a{==b==}c$=={green} B.\n', ['a', 'b', 'c'].map(t => marked(t).replace('yellow', 'green')), 'A ==$abc$=={green} B.\n'],
+    ['a highlight', 'A ==$a{==b==}c$== B.\n', ['a', 'b', 'c'].map(marked), 'A ==$abc$== B.\n'],
+    ['a highlight, beside an insertion', 'A ==$a{==b==}{++c++}d$== B.\n', [marked('a'), marked('b'), run('c'), marked('d')], 'A ==$ab$=={++$c$++}==$d$== B.\n'],
+  ])('in %s, is split at its CriticMarkup, as on main, and comes back, and again', async (_name, markdown, omml, back) => {
     expect(await equations(markdown)).toEqual(omml);
-    await expectTrips(markdown, back, again);
+    await expectTrips(markdown, back);
   });
 
   // With a % comment in it, whose hidden run export doesn't highlight, so

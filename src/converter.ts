@@ -47,7 +47,7 @@ import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
 import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
-import { BARE_TARGET, bareTarget, linkTailAsWritten, namesByText, referenceByText, withBareLinks } from './link-forms';
+import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks } from './link-forms';
 import { posix } from 'path';
 import { emphasisOpened, isEmphasisDelimiter, nestEmphasis, withEmphasisDelimiters, showsInEmphasis } from './nested-emphasis';
 import { withAffixes } from './citation-engine';
@@ -12401,6 +12401,13 @@ const MATH_FENCE = '$'.repeat(2);
 /** What a display equation of a paragraph ends its line with: a closing
  *  fence, or the end of a LaTeX environment with none */
 const ENDS_EQUATION = /(?:\${2}|\\end\{[^{}]*\})$/;
+/** Equations' LaTeX, as one's: a command ends before a letter, a script or a
+ *  prime is on nothing, as it was, and a number before a space is no price */
+const joinedLatex = (parts: readonly string[]): string => parts.map((part, k) => {
+  const before = k > 0 ? parts[k - 1] : '';
+  return (k > 0 && /^\s*[_^']/.test(part) ? '{}' : /\\[A-Za-z]+$/.test(before.slice(-100)) && /^[A-Za-z]/.test(part) ? ' ' : '') + part;
+}).join('').replace(/^\d[\d,.]*(?=\s|\\\r?\n)/, '$&{}');
+
 /** An inline equation's Markdown: its LaTeX between dollar signs, with a
  *  space between one and a dollar sign the LaTeX starts or ends with, which
  *  would make one run of them with it, as export reads display math's. Its
@@ -12886,6 +12893,7 @@ function resolveBareLinks(markdown: string, cell = false, beforeMath = false): s
   // The text after the link after this one, to its first space, if in reach
   let nextHead: string | undefined;
   for (let k = count - 1; k >= 0; k--) {
+    if (paperKnown) parts[4 * k + 4] = noteAsText(parts[4 * k + 4]);
     const [before, link, address, closer, after] = parts.slice(4 * k, 4 * k + 5);
     // The text after it, to a space, or through the next link if there's none
     const space = after.search(/\s/);
@@ -13950,6 +13958,23 @@ function mergeConsecutiveRuns(items: ContentItem[], markdown = readsMarkdown): C
     const item = content[i];
     
     if (item.type !== 'text') {
+      // Two equations with nothing between them, as where someone deleted
+      // that in Word, are one, as Word shows them: the $ that ends one and
+      // starts the next would be a display equation's fence. Those in a
+      // tracked change are each in a span of their own (see canJoinSpans).
+      if (item.type === 'math' && !item.revision && !item.display) {
+        const parts = [item.latex];
+        // Not two in emphasis the paper has around one alone
+        const emphasis = ({ edge, alone }: { edge?: string; alone?: string[] }) => [edge, ...alone ?? []].join();
+        for (let next = content[i + 1]; next?.type === 'math' && !next.revision && !next.display && !endsInLatexComment(parts[parts.length - 1]) && emphasis(next) === emphasis(item)
+          && next.href === item.href && next.link === item.link && next.highlight === item.highlight
+          && commentSetsEqual(next.commentIds, item.commentIds); next = content[++i + 1]) parts.push(next.latex);
+        if (parts.length > 1) {
+          merged.push({ ...item, latex: joinedLatex(parts) });
+          i++;
+          continue;
+        }
+      }
       // A field in code ends the fence (codeBlockFence), so appendPlain
       // still sees it, though export won't read its brackets as a citation.
       if (isMarkdownBlockEdge(item)) inCodeBlock = item.type === 'para' && !!item.isCodeBlock;

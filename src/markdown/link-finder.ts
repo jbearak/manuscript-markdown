@@ -8,7 +8,8 @@
  * What a URL or an address holds, and what's text after it, as the period
  * that ends its sentence, is as linkify-it decides it, which markdown-it reads
  * them with (see link-finder.test.ts), but that parentheses go on to balance,
- * as in https://e.org/a_(b_(c)). linkify-it's regular expressions took time in
+ * as in https://e.org/a_(b_(c)), and that it ends at a note's reference, as in
+ * https://e.org/a.[^1], with the period in the text. linkify-it's regular expressions took time in
  * the cube of a text's length, as of http://a.b/( over and over. This reads
  * each part of a text once, or a fixed number of times.
  */
@@ -155,11 +156,12 @@ class Search {
     const ch = text[at];
     if (ch === undefined) return -1;
     // Whether text goes on after the character before `next`
-    const goesOn = (next: number) => !isSpaceAt(text, next);
+    const goesOn = (next: number) => !isSpaceAt(text, next) && !text.startsWith('[^', next);
     let run = at + 1;
     let end: number;
     switch (ch) {
       case '(': case '[': case '{':
+        if (text.startsWith('[^', at)) return -1;
         end = this.closer(ch === '(' ? ')' : ch === '[' ? ']' : '}', at + 1);
         return end === -1 ? -1 : end + 1;
       case ')': case ']': case '}':

@@ -24,7 +24,9 @@ function balanced(link: Link, text: string): Link {
 }
 const plain = ({ schema, index, lastIndex, raw, url }: Link): Link => ({ schema, index, lastIndex, raw, url });
 
-const text = fc.array(fc.constantFrom('http://', 'https://', 'ftp://', 'mailto:', 'HTTP://', 'http:', '//', '@', 'a', 'b.c', '.com', '.org', 'e.uk', 'xn--', 'xn--a-', '-', '--', '.', '..', '...', ',', ';', ':', ':80', ':99999', ':65535', ':00080', '/', '?', '#', '!', '!!', '(', ')', '[', ']', '{', '}', '"', '\'', '<', '>', '|', '｜', ' ', '\n', '_', '*', '%20', '&', '=', '+', '$', '~', 'é', '中', '。', '，', '\u00a0', '\u200b', '\ufeff', '1.2.3.4', '256.1.1.1', 'x@y.com', 'рф', '😀', 'x'.repeat(62), 'x'.repeat(64), '`', '^', '\\', '0'), { maxLength: 14 }).map(parts => parts.join(''));
+const text = fc.array(fc.constantFrom('http://', 'https://', 'ftp://', 'mailto:', 'HTTP://', 'http:', '//', '@', 'a', 'b.c', '.com', '.org', 'e.uk', 'xn--', 'xn--a-', '-', '--', '.', '..', '...', ',', ';', ':', ':80', ':99999', ':65535', ':00080', '/', '?', '#', '!', '!!', '(', ')', '[', ']', '{', '}', '"', '\'', '<', '>', '|', '｜', ' ', '\n', '_', '*', '%20', '&', '=', '+', '$', '~', 'é', '中', '。', '，', '\u00a0', '\u200b', '\ufeff', '1.2.3.4', '256.1.1.1', 'x@y.com', 'рф', '😀', 'x'.repeat(62), 'x'.repeat(64), '`', '^', '\\', '0'), { maxLength: 14 })
+  // A note's reference ends one for us
+  .map(parts => parts.join('').replaceAll('[^', '['));
 
 describe('bare addresses', () => {
   test('are those linkify-it finds', () => {
@@ -53,8 +55,14 @@ describe('bare addresses', () => {
     ['https://e.org/a_(b_(c))) d', 'https://e.org/a_(b_(c))'],
     ['https://e.org/𐄀', 'https://e.org/𐄀'],
     ['http://𐄀', undefined],
+    ['https://e.org/a.[^1]', 'https://e.org/a'],
+    ['https://e.org/a[^note], b', 'https://e.org/a'],
+    ['https://e.org/a?b=[c],[^1]', 'https://e.org/a?b=[c]'],
+    ['https://e.org[^1]', 'https://e.org'],
+    ['https://e.org/a[1]', 'https://e.org/a[1]'],
   ])('in %s', (given, url) => {
-    // linkify-it ends the first at its second ), and the last in the middle of a character
+    // linkify-it ends the first at its second ), goes on past the characters
+    // of the next two, or in the middle of one, and takes in a note's reference
     expect(finder.match(given)?.[0].url).toBe(url as string);
   });
 

@@ -30,7 +30,7 @@ import { normalizeReference } from './markdown/text';
 import { type FileForm, isFileForm } from './newlines';
 import { cellHtmlOf, isPlainCell, type HtmlLayout, htmlLayoutOf, isHtmlLayout } from './html-table-layout';
 import { bracedHighlights, type HighlightForm, highlightWriter, isBracedHighlights } from './highlight-forms';
-import { type CommentedLinks, commentedLinks, isCommentedLinks, linkWriter } from './commented-links';
+import { type CommentedSpans, commentedSpans, isCommentedSpans, spanWriter } from './commented-spans';
 import { emphasizedSubstitutions, isEmphasizedSubstitutions, substitutionWriter } from './substitution-forms';
 import { characterWriter, isWrittenCharacters, writtenCharacters, type WrittenCharacters } from './written-characters';
 
@@ -129,8 +129,10 @@ export interface BlockLayout {
   highlights?: HighlightForm[];
   /** Which of its substitutions are in emphasis (see substitution-forms.ts) */
   substitutions?: Array<[number, string]>;
-  /** Which of its links have a comment on part of them (see commented-links.ts) */
-  links?: CommentedLinks;
+  /** Which of its links have a comment on part of them, and which of its
+   *  highlights (see commented-spans.ts) */
+  links?: CommentedSpans;
+  commentedHighlights?: CommentedSpans;
   /** A table's caption's, which is a paragraph after it */
   caption?: BlockLayout;
 }
@@ -425,14 +427,14 @@ const isPad = (pad: unknown): pad is CellPad => Array.isArray(pad) && pad.length
 const isTail = (tail: unknown): tail is string => typeof tail === 'string' && /^[ \t]+$/.test(tail);
 
 /** Whether a block's layout, from a document, is one */
-export function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, links, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
+export function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, links, commentedHighlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
   if (![undefined, true, false].includes(loose)) return false;
   if (opensAbove !== undefined && !(typeof opensAbove === 'string' && !/[^ \t]/.test(opensAbove)) || closesBelow !== undefined && closesBelow !== true) return false;
   if (seam !== undefined && !matches(seam, SEAM) || label !== undefined && !(typeof label === 'string' && !/[^ \t]/.test(label))) return false;
   if (goesOn !== undefined && !(Number.isInteger(goesOn) && goesOn > 0 && goesOn < 100)) return false;
   if (hoisted !== undefined && !(Array.isArray(hoisted) && typeof hoisted[0] === 'string' && Number.isInteger(hoisted[1]) && hoisted[0].endsWith('\n') && hoisted[0].split('\n').every(line => !line.trim() || TABLE_DIRECTIVE.test(line)))) return false;
   if (alert !== undefined && alert !== '' && !matches(alert, ALERT_LINE)) return false;
-  if (breaks !== undefined && !isBreaks(breaks) || highlights !== undefined && !isBracedHighlights(highlights) || substitutions !== undefined && !isEmphasizedSubstitutions(substitutions) || links !== undefined && !isCommentedLinks(links)) return false;
+  if (breaks !== undefined && !isBreaks(breaks) || highlights !== undefined && !isBracedHighlights(highlights) || substitutions !== undefined && !isEmphasizedSubstitutions(substitutions) || [links, commentedHighlights].some(spans => spans !== undefined && !isCommentedSpans(spans))) return false;
   if (html !== undefined && !isHtmlLayout(html)) return false;
   if (below !== undefined && typeof below !== 'string' || open !== undefined && open !== true || inline !== undefined && inline !== true) return false;
   if (under !== undefined && !matches(under, /^[a-z]+$/)) return false;
@@ -576,11 +578,11 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
 
 /** Writes a block's text, in turn, with its characters, emphasis and code as
  *  the paper has them */
-export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'links' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
+export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'links' | 'commentedHighlights' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
   // A table's rule the paper has in an item's or a quote's text, on a line
   // outside it, is text there
-  const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions), links = linkWriter(layout?.links);
-  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(links(code(withoutLinksByText(markdown)))))), ends)));
+  const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions), links = spanWriter(layout?.links, 'link'), commentedHighlights = spanWriter(layout?.commentedHighlights, 'highlight');
+  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(commentedHighlights(links(code(withoutLinksByText(markdown))))))), ends)));
 }
 
 /** `write` for a paragraph's text, which starts with what it's first given */
@@ -1089,8 +1091,8 @@ function noteBareLatex(runs: MdRun[], source: string): void {
 
 /** How a paragraph's or a table's texts are written */
 function formsOf(texts: readonly string[]): BlockLayout {
-  const characters = writtenCharacters(texts), code = codeForms(texts, inlineCodeMarkdown), highlights = bracedHighlights(texts), substitutions = emphasizedSubstitutions(texts), links = commentedLinks(texts);
-  return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {}, ...substitutions ? { substitutions } : {}, ...links ? { links } : {} };
+  const characters = writtenCharacters(texts), code = codeForms(texts, inlineCodeMarkdown), highlights = bracedHighlights(texts), substitutions = emphasizedSubstitutions(texts), links = commentedSpans(texts, 'link'), commentedHighlights = commentedSpans(texts, 'highlight');
+  return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {}, ...substitutions ? { substitutions } : {}, ...links ? { links } : {}, ...commentedHighlights ? { commentedHighlights } : {} };
 }
 
 /** Lines before a quote that are its own, of > alone, before its text */
