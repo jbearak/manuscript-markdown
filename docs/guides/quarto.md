@@ -112,7 +112,7 @@ In the paper, put `{{< include means.md >}}` on a line of its own and refer to i
 This is what's new. A returned Word file becomes Markdown again, so you can see what changed.
 
 1. When you send a draft, keep a copy of the Word file as `sent.docx`.
-2. Save the file that comes back as `returned.docx`. In VS Code's Explorer, right-click each one and choose **Export to Markdown**. If it asks to replace your `.bib` file, cancel and [use a separate folder](review.md#shared-bibliographies).
+2. Save the file that comes back as `returned.docx`. In VS Code's Explorer, right-click each one and choose **Export to Markdown**. If it asks to replace your `.bib` file, cancel and [use a separate folder](review.md#shared-bibliographies). Delete `sent.md` and `returned.md` from an earlier round first, as replacing one also replaces the files it includes.
 3. Select `sent.md` and `returned.md` in the Explorer, right-click and choose **Compare Selected**. Copy the changes you accept into `paper.md`. Import doesn't touch that file, so what you've written since is safe. If you've both changed a sentence, combine the two by hand.
 4. If the paper includes other files, such as a table from R, each import writes its own copy of them: `means.imported.md`, then `means.imported-2.md`. Compare those too. Copy the changes you accept into the original file, or into the script if that writes it, and keep the include line in `paper.md` as it is.
 

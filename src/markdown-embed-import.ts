@@ -377,7 +377,9 @@ function splitSections(
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
       file = frame.file.replace(MARKDOWN_FILE_RE, extension => '.imported' + (occurrence > 1 ? '-' + occurrence : '') + extension.toLowerCase());
     }
-    if (file !== frame.file && !files.has(file)) warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
+    if (file !== frame.file && !files.has(file)) {
+      warnings.push(files.has(frame.file) ? 'The Word document has two versions of ' + frame.file + '. The later one is in ' + file + '.' : 'Kept ' + frame.file + ' and put the imported section in ' + file + '.');
+    }
     files.set(file, body);
     names.add(pathKey(file));
     // A note indents its whole body once, even through nested includes.

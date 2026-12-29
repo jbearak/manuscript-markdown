@@ -105,7 +105,7 @@ Export the parent to Word and send the resulting document to your coauthors. The
 
 Choose **Replace** when VS Code asks, or pass `--force` to the CLI, to replace the parent and its sections with what the Word file has. The dialog names each section it replaces. Import reads only the Word file, so it doesn't keep edits you've made to these files since you exported. Commit them first, then compare the two versions in Git and bring back what you want to keep.
 
-If you import to another name, such as `returned.md`, your sections stay as they are. Beside an existing `intro.md`, import saves the reviewed introduction as `intro.imported.md` and points the new parent there.
+To leave your sections as they are, import to another name, such as `returned.md`: rename the Word file or choose **New Name**, and in the CLI leave out `--force`. Beside an existing `intro.md`, import saves the reviewed introduction as `intro.imported.md` and points the new parent there.
 
 If you move the paper to a new folder, keep linked files such as figures and spreadsheets at the same relative paths. Import recreates the section Markdown and preserves its links.
 

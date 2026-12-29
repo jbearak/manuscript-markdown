@@ -631,7 +631,7 @@ test('two edits of a repeated section never write over a file of another name', 
   const there = ['part.md', 'part.imported.md'];
   const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), 'authorYearTitle', { markdownFileAvailable: file => there.includes(file) ? 'replaces' : true });
   expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'part.md': 'Edited.\n', 'part.imported-2.md': 'Text.\n' });
-  expect(back.warnings).toEqual(['Kept part.md and put the imported section in part.imported-2.md.']);
+  expect(back.warnings).toEqual(['The Word document has two versions of part.md. The later one is in part.imported-2.md.']);
 });
 
 test.skipIf(process.platform === 'win32')('writes over a section only where it may, and follows no link', async () => {
