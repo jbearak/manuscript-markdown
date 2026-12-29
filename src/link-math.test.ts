@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 
 const roundTrip = async (md: string) => (await convertDocx((await convertMdToDocx(md)).docx)).markdown;

@@ -744,6 +744,39 @@ test('Word import restores nested Markdown files, and writes over existing ones 
   }
 });
 
+// To Word and back in place, with nothing changed there: Git shows no change
+test.each([
+  ['LF', (text: string) => text],
+  ['CRLF', (text: string) => text.replace(/\n/g, '\r\n')],
+  ['a byte order mark', (text: string) => '\uFEFF' + text],
+])('a paper no one edited in Word leaves every file in its folder as it was, with %s', async (_name, write) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-round-trip-'));
+  try {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const files: Record<string, string | Buffer> = {
+      'paper.md': write('---\ntitle: A paper\nbibliography: refs\n---\n\nWrapped *lines*, as\nmost editors write [@smith2020].\n\n\n* An item\n* Another\n\n![A *map*](figures/a map.png){#fig-map}\n\n{{< include sections/methods.md >}}\n\n<!-- embed: counts.csv -->\n'),
+      'sections/methods.md': write('Methods\n-------\n\nSee __this__ and @fig-map.\n\n![](s.png)\n\n<!-- include: "more/data sources.md" -->'),
+      'sections/more/data sources.md': write('1) First\n2) Second\n\n|a|b|\n|-|-|\n|c|d|\n\n\n'),
+      'sections/s.png': png,
+      'figures/a map.png': png,
+      'counts.csv': 'a,b\n1,2\n',
+      'refs.bib': write('% My own file\n@article{smith2020,\n  title = "A {Title}",\n  author = {Smith, Ann},\n  year = 2020,\n}\n\n@book{unused,\n  title = {Not cited}\n}'),
+    };
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), text);
+    }
+    await runCli([path.join(dir, 'paper.md')]);
+    await runCli([path.join(dir, 'paper.docx'), '--force']);
+    fs.unlinkSync(path.join(dir, 'paper.docx'));
+    const left = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => path.relative(dir, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
+    expect(left.sort()).toEqual(Object.keys(files).sort());
+    for (const [name, text] of Object.entries(files)) expect([name, fs.readFileSync(path.join(dir, name)).toString('latin1')]).toEqual([name, Buffer.from(text as string).toString('latin1')]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform === 'win32')('a section path through a directory symlink stays inline on import', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-section-link-'));
   const { error } = console;

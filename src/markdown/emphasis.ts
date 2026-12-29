@@ -15,7 +15,9 @@ export const emphasis: RuleInline = (state, silent) => {
   if (silent || marker !== UNDERSCORE && marker !== STAR) return false;
   const run = state.scanDelims(state.pos, marker === STAR);
   for (let i = 0; i < run.length; i++) {
-    state.push('text', '', 0).content = String.fromCharCode(marker);
+    const token = state.push('text', '', 0);
+    token.content = String.fromCharCode(marker);
+    token.at = [state.pos + i, state.pos + i + 1];
     state.delimiters.push({ marker, length: run.length, token: state.tokens.length - 1, end: -1, open: run.can_open, close: run.can_close });
   }
   state.pos += run.length;
@@ -29,7 +31,9 @@ export const strikethrough: RuleInline = (state, silent) => {
   // An odd one is text
   if (run.length % 2 === 1) state.push('text', '', 0).content = '~';
   for (let i = 1; i < run.length; i += 2) {
-    state.push('text', '', 0).content = '~~';
+    const token = state.push('text', '', 0);
+    token.content = '~~';
+    token.at = [state.pos + run.length % 2 + i - 1, state.pos + run.length % 2 + i + 1];
     state.delimiters.push({ marker: TILDE, length: 0, token: state.tokens.length - 1, end: -1, open: run.can_open, close: run.can_close });
   }
   state.pos += run.length;
@@ -106,6 +110,11 @@ export function emphasisTags(state: StateInline): void {
       tag(state, opener, strong ? 'strong' : 'em', strong ? 'strong' : 'em', 1, strong ? marker + marker : marker);
       tag(state, closer, strong ? 'strong' : 'em', strong ? 'strong' : 'em', -1, strong ? marker + marker : marker);
       if (strong) {
+        const [open, close, after] = [state.tokens[opener.token], state.tokens[closer.token], state.tokens[delimiters[opener.end + 1].token]];
+        if (open.at && close.at && after.at) {
+          open.at = [open.at[0] - 1, open.at[1]];
+          close.at = [close.at[0], after.at[1]];
+        }
         state.tokens[outer.token].content = '';
         state.tokens[delimiters[opener.end + 1].token].content = '';
         i--;

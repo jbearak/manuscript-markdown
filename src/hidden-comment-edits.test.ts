@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { withoutHiddenStarts } from './test-helpers';
 
 // Export hides a paper's HTML comments in Word, where an edit can type before

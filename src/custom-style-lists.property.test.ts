@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 
 // Style blocks go around lists, items and the paragraphs in items, at the
 // top level and in items, and close each other where they nest, which

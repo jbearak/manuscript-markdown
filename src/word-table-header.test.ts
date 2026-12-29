@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { fastestRunAsync, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
 // Which row of a Word table import reads as its header: with Header Row

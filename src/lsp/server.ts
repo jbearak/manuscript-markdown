@@ -1071,11 +1071,11 @@ function validateOrientationDirectives(doc: TextDocument): Diagnostic[] {
 				message = 'Unclosed <!-- ' + f.directiveName + ' --> \u2014 no matching <!-- /' + f.directiveName + ' --> before end of file.';
 				break;
 			case 'list-item':
-				message = '<!-- ' + (f.close ? '/' : '') + f.directiveName + ' --> inside a list item dropped during conversion (not supported). Move it outside the list for round-trip fidelity.';
+				message = '<!-- ' + (f.close ? '/' : '') + f.directiveName + ' --> inside a list item dropped during conversion (not supported). Move it outside the list to have it in Word.';
 				severity = DiagnosticSeverity.Warning;
 				break;
 			case 'note':
-				message = '<!-- ' + (f.close ? '/' : '') + f.directiveName + ' --> inside a note ignored, as a note has no sections (not supported). Move it outside the note for round-trip fidelity.';
+				message = '<!-- ' + (f.close ? '/' : '') + f.directiveName + ' --> inside a note ignored, as a note has no sections (not supported). Move it outside the note to have it in Word.';
 				severity = DiagnosticSeverity.Warning;
 				break;
 		}

@@ -138,6 +138,24 @@ export interface CodeBlockConfig {
   codeBlockInset?: number;
 }
 
+const FONT_KEYS: Record<string, keyof Frontmatter> = {
+  'font': 'font', 'font-size': 'fontSize', 'code-font': 'codeFont', 'code-font-size': 'codeFontSize',
+  'header-font': 'headerFont', 'header-font-size': 'headerFontSize', 'header-font-style': 'headerFontStyle',
+  'title-font': 'titleFont', 'title-font-size': 'titleFontSize', 'title-font-style': 'titleFontStyle',
+  'table-font': 'tableFont', 'table-font-size': 'tableFontSize',
+};
+
+/** Whether the frontmatter's font setting `key` gives the fonts and sizes
+ *  that Word would show without it, as a header-font that is the font, so
+ *  Word has nothing import can read it from */
+export function fontKeyChangesNothing(fm: Frontmatter, key: string): boolean {
+  const setting = FONT_KEYS[key];
+  const value = setting && fm[setting];
+  if (value === undefined || Array.isArray(value) && value.some(one => one !== value[0])) return false;
+  const styles = (of: Frontmatter) => stylesXml(resolveFontOverrides(of));
+  return styles(fm) === styles({ ...fm, [setting]: undefined });
+}
+
 export function resolveFontOverrides(fm: Frontmatter): FontOverrides {
   const overrides: FontOverrides = {};
 
@@ -1062,6 +1080,19 @@ const RAW_HTML_STYLE_XML =
   + '<w:semiHidden/><w:unhideWhenUsed/>\n'
   + '</w:style>\n';
 
+// The character style of the space Word shows where a line of a paragraph's
+// Markdown ends and its text goes on, in the next line. Import reads a space
+// that starts a run in it as that line end (see SOFT_LINE_END in
+// converter.ts), so the lines stay as they were wrapped, whatever Word
+// changes around them. It looks like the text it's in, in code too.
+export const LINE_END_STYLE_ID = 'ManuscriptLineEnd';
+
+const LINE_END_STYLE_XML =
+  '<w:style w:type="character" w:customStyle="1" w:styleId="' + LINE_END_STYLE_ID + '">\n'
+  + '<w:name w:val="Manuscript Line End"/>\n'
+  + '<w:semiHidden/><w:unhideWhenUsed/>\n'
+  + '</w:style>\n';
+
 /** Whether a run is raw HTML that holds a line's end, which export writes
  *  as Word's line break in the raw HTML style */
 export const holdsRawHtmlLineEnd = (run: MdRun): boolean => !!run.rawHtml && run.text.includes('\n');
@@ -1121,6 +1152,7 @@ export interface OwnStyle { type: string; id: string; name: string; numbered?: s
 export const MANUSCRIPT_STYLES: OwnStyle[] = [
   { type: 'paragraph', id: 'ManuscriptListContinuation', name: 'Manuscript List Continuation', numbered: LIST_CONTINUATION_STYLE_XML },
   { type: 'character', id: RAW_HTML_STYLE_ID, name: 'Manuscript HTML', numbered: RAW_HTML_STYLE_XML },
+  { type: 'character', id: LINE_END_STYLE_ID, name: 'Manuscript Line End', numbered: LINE_END_STYLE_XML },
 ];
 
 /** A custom style the frontmatter defines, as export writes it (see
@@ -1221,10 +1253,10 @@ export function findOwnStyle(stylesXml: string, own: OwnStyle): { at: number; el
 /** A template's styles with export's own, where it lacks them, and has no
  *  copy of them under another ID, as Word saves them (see OwnStyle) */
 export function ensureManuscriptStyles(xml: string): string {
-  for (const [own, style] of [[MANUSCRIPT_STYLES[0], LIST_CONTINUATION_STYLE_XML], [MANUSCRIPT_STYLES[1], RAW_HTML_STYLE_XML]] as const) {
+  for (const own of MANUSCRIPT_STYLES) {
     // One of any type of the ID itself, as it's found, is the style too, as
     // a template may give a style of its own export's ID
-    if (!findStyleElement(xml, own.id, new Map(), true) && !findOwnStyle(xml, own)) xml = withStyleAdded(xml, style);
+    if (!findStyleElement(xml, own.id, new Map(), true) && !findOwnStyle(xml, own)) xml = withStyleAdded(xml, own.numbered!);
   }
   return xml;
 }
@@ -1640,6 +1672,7 @@ export function stylesXml(overrides?: FontOverrides, codeBlockConfig?: CodeBlock
     '</w:style>\n' +
     LIST_CONTINUATION_STYLE_XML +
     RAW_HTML_STYLE_XML +
+    LINE_END_STYLE_XML +
     githubAlertStyle('GitHubNote', 'GitHub Note', alertColors.note) +
     githubAlertStyle('GitHubTip', 'GitHub Tip', alertColors.tip) +
     githubAlertStyle('GitHubImportant', 'GitHub Important', alertColors.important) +

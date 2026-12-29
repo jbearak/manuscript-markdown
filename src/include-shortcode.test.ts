@@ -96,10 +96,10 @@ describe('Quarto\'s include shortcode', () => {
     expect(back.markdownFiles?.get('chapter.qmd')).toBe('---\ntitle: Own\nformat: html\n---\n\nFrom R.\n\n```{r}\nplot(1)\n```\n');
   });
 
-  test('of a missing file is hidden in Word, with a warning, as the comment is', async () => {
+  test('of a missing file is hidden in Word, with a warning, as the comment is, and comes back', async () => {
     const { docx, warnings } = await exported('One.\n\n{{< include gone.md >}}\n');
     expect(warnings.join()).toContain('gone.md');
-    expect((await convertDocx(docx)).markdown).toBe('One.\n\n<!-- include: gone.md -->\n');
+    expect((await convertDocx(docx)).markdown).toBe('One.\n\n{{< include gone.md >}}\n');
   });
 
   test.each([

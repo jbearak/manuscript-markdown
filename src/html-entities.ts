@@ -80,8 +80,8 @@ const NOT_EDGE_RE = new RegExp('[^ \\t' + TRIMMED_SPACE + ']');
  * place, or in a paragraph with more in it, as an equation, and is all
  * references.
  */
-export function keepParagraphEdgeWhitespace(text: string, atStart: boolean, atEnd: boolean): string {
-	const trimmed = (whitespace: string) => whitespace.replace(TRIMMED_RE,
+export function keepParagraphEdgeWhitespace(text: string, atStart: boolean, atEnd: boolean, asWritten = false): string {
+	const trimmed = (whitespace: string) => asWritten ? whitespace : whitespace.replace(TRIMMED_RE,
 		c => c === '\u00a0' ? '&nbsp;' : '&#' + c.charCodeAt(0) + ';');
 	const reference = (whitespace: string) => trimmed(whitespace).replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;');
 	if (!NOT_EDGE_RE.test(text)) return atStart ? reference(text) : text;

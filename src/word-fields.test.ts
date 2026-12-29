@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { join } from 'path';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 
 // Nothing in a citation or an equation should become Markdown of the
 // paper's own on the next export, including an image or a file directive.

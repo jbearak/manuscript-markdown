@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
 import { XMLValidator } from 'fast-xml-parser';
-import { convertMdToDocx, parseMd } from './md-to-docx';
+import { parseMd } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { preprocessCriticMarkup } from './critic-markup';
 import { createMarkdownItWithPlugin, renderWithPlugin, withoutHiddenStarts } from './test-helpers';

@@ -294,6 +294,13 @@ export function frontmatterLayoutProps(layout: FrontmatterLayout | undefined): C
   return layout ? chunkCustomProps('MANUSCRIPT_FRONTMATTER_UNUSED_KEYS_', JSON.stringify(layout)) : [];
 }
 
+/** The frontmatter as written, with each key export reads (see
+ *  frontmatterAsWritten), under a name of its own, as earlier versions take
+ *  each text in the other property for a key they read nothing from */
+export function frontmatterAsWrittenProps(layout: FrontmatterLayout | undefined): CustomPropEntry[] {
+  return layout?.some(item => typeof item === 'object' && 'as' in item) ? chunkCustomProps('MANUSCRIPT_FRONTMATTER_AS_WRITTEN_', JSON.stringify(layout)) : [];
+}
+
 export function bibKeyOrderProps(bibEntries: Map<string, BibtexEntry> | undefined): CustomPropEntry[] {
   if (!bibEntries || bibEntries.size === 0) return [];
   return chunkCustomProps('MANUSCRIPT_BIB_KEY_ORDER_', [...bibEntries.keys()].join(','));

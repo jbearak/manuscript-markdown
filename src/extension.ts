@@ -1845,6 +1845,16 @@ async function previewedOrActiveMarkdown(
 	return doc;
 }
 
+/** The byte order mark the file at `uri` starts with, which its text in the
+ *  editor lacks, or '' */
+async function byteOrderMarkOf(uri: vscode.Uri): Promise<string> {
+	try {
+		return Buffer.from(await vscode.workspace.fs.readFile(uri)).subarray(0, 3).toString('hex') === 'efbbbf' ? '\uFEFF' : '';
+	} catch {
+		return ''; // Not saved yet
+	}
+}
+
 async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undefined> {
 	let markdown: string;
 	let sourceUri: vscode.Uri;
@@ -2041,6 +2051,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		embedResolver,
 		maxDtaFileSize,
 		format,
+		file: await byteOrderMarkOf(input.sourceUri) + input.markdown,
 		onStyleNotFound: async (styleName: string) => {
 			const choice = await vscode.window.showWarningMessage(
 				`CSL style "${styleName}" is not bundled. Download it from the CSL repository? Without it, citations will use plain-text fallback formatting.`,

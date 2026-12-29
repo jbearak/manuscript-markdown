@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import MarkdownIt from 'markdown-it';
 import { convertDocx } from './converter';
 import { computeDollarMathRegions, DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { vscodeMath } from './preview-math-read';
 import { manuscriptMarkdownPlugin } from './preview/manuscript-markdown-plugin';
 import { fastestRun } from './test-timing';

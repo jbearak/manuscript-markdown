@@ -152,7 +152,7 @@ describe('scanOrientationDirectives', () => {
       expect(kinds(text)).toEqual(expected);
       const { convertMdToDocx } = await import('./md-to-docx');
       const { warnings } = await convertMdToDocx(text);
-      expect(warnings).toContain('HTML block inside list item dropped during conversion (not supported). Move the content outside the list for round-trip fidelity.');
+      expect(warnings).toContain('HTML block inside list item dropped during conversion (not supported). Move the content outside the list to have it in Word.');
       expect(warnings.filter(w => w.startsWith('Unclosed') || w.startsWith('Orphaned'))).toHaveLength(expected.filter(k => /^(unclosed|orphaned)/.test(k)).length);
     });
 
@@ -218,7 +218,7 @@ describe('scanOrientationDirectives', () => {
       expect(kinds(text)).toEqual(expected);
       const { convertMdToDocx } = await import('./md-to-docx');
       const { warnings } = await convertMdToDocx(text);
-      expect(warnings).toContain('Orientation directive inside a note ignored (not supported). Move it outside the note for round-trip fidelity.');
+      expect(warnings).toContain('Orientation directive inside a note ignored (not supported). Move it outside the note to have it in Word.');
     });
 
     it.each([
@@ -231,7 +231,7 @@ describe('scanOrientationDirectives', () => {
       // an opener there as unclosed too, at a line of the note's
       const { convertMdToDocx } = await import('./md-to-docx');
       const { warnings } = await convertMdToDocx(text);
-      expect(warnings).toEqual(['Orientation directive inside a note ignored (not supported). Move it outside the note for round-trip fidelity.']);
+      expect(warnings).toEqual(['Orientation directive inside a note ignored (not supported). Move it outside the note to have it in Word.']);
     });
 
     it('reads a note\'s indented code as code', () => {

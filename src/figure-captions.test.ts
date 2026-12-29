@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { buildMarkdown, convertDocx, DEFAULT_FORMATTING, extractZoteroCitations } from './converter';
-import { convertMdToDocx, hasCitations, parseMd } from './md-to-docx';
+import { hasCitations, parseMd } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { renderWithPlugin } from './test-helpers';
 import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
@@ -628,7 +629,7 @@ describe('named styles for automatic captions', () => {
     const names = styles + '  figured-caption:\n    font-size: 10\n';
     expect((await exported(manuscript('', names))).body).toContain('w:val="MsCustomFigureCaption"');
     const md = '---\nfig-cap-style: "my legend"\nstyles:\n  my legend:\n    font-style: bold\n---\n\nText.\n';
-    expect(await imported((await exported(md)).docx)).toContain('fig-cap-style: my legend');
+    expect(await imported((await exported(md)).docx)).toContain('fig-cap-style: "my legend"');
   });
 
   it('styles preview captions independently, including an override', () => {

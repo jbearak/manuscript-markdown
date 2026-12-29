@@ -7,7 +7,7 @@ import { convertDocx } from './converter';
 import { parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 import { findEmbedPathRanges } from './embed-link-provider';
 import { markdownFileOutput } from './markdown-embed-import';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { createMarkdownItWithPlugin } from './test-helpers';
 import { resolvedPaper } from './resolved-paper';
 import * as XLSX from '@e965/xlsx';
@@ -116,10 +116,8 @@ describe('Markdown sections', () => {
     expect(back.warnings).toEqual([]);
     expect(back.markdown).toBe(parent.replace('Before.', 'Earlier.'));
     const intro = back.markdownFiles!.get('parts/intro text.md')!;
-    expect(intro).toContain('# Introduction');
+    expect(intro).toBe(sections['parts/intro text.md'].replace('Original', 'Revised').replace('Child note.', 'Edited note.'));
     expect(intro).toContain('*Revised* [@doe].[^a] See @tbl-data.');
-    expect(intro).toContain('[^a]: Edited note.');
-    expect(intro).toStartWith('---\ntitle: Wrong title\nbibliography: other.bib\nnotes: footnotes\n---\n\n# Introduction');
     expect(back.markdown).not.toContain('Wrong title');
     const results = back.markdownFiles!.get('results.md')!;
     expect(results).toContain('# Results');
@@ -422,7 +420,7 @@ describe('section boundaries', () => {
     const back = await convertDocx((await doc.export(source)).docx);
     expect(back.warnings).toEqual([]);
     expect(back.markdown).toBe(source);
-    expect(back.markdownFiles?.get('note.md')).toBe('A note.\n\nMore.\n');
+    expect(back.markdownFiles?.get('note.md')).toBe('A note.\n\nMore.');
   });
 
   test('frontmatter, code and literal HTML never trigger file reads', () => {
@@ -577,7 +575,7 @@ test('an alternate section name leaves room for a directory needed by a later se
   const parent = '<!-- include: intro.md -->\n\n<!-- include: intro.imported.md/note.md -->\n';
   const back = await convertDocx((await doc.export(parent)).docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'intro.md' });
   expect(back.markdown).toBe(parent.replace('intro.md', 'intro.imported-2.md'));
-  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'First.\n', 'intro.imported.md/note.md': 'Later.\n' });
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'First.', 'intro.imported.md/note.md': 'Later.' });
 });
 
 test('an alternate filename never combines two distinct files with the same contents', async () => {
@@ -585,7 +583,7 @@ test('an alternate filename never combines two distinct files with the same cont
   const parent = '<!-- include: intro.md -->\n\n<!-- include: intro.imported.md -->\n';
   const back = await convertDocx((await doc.export(parent)).docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'intro.md' });
   expect(back.markdown).toBe(parent.replace('intro.md', 'intro.imported-2.md'));
-  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'Same.\n', 'intro.imported.md': 'Same.\n' });
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'Same.', 'intro.imported.md': 'Same.' });
 });
 
 test('a repeated file shares one portable name and reports the conflict only once', async () => {

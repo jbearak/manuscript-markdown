@@ -182,7 +182,8 @@ export const VALUE_FIELD = 'MANUSCRIPT_VALUE';
 
 /** The payload of a value's Word field: its shortcode as written and the
  *  text export showed, by which import tells whether someone changed it */
-export interface ValueFieldPayload { src: string; shown: string }
+/** `stray` is one that is no value's, but a mark's of what only the paper has (see strayMarkName) */
+export interface ValueFieldPayload { src: string; shown: string; stray?: true }
 
 /** The payload of a field's instruction, where it's a value's */
 export function valueFieldPayload(instruction: string): ValueFieldPayload | undefined {

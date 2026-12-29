@@ -13,10 +13,8 @@ import {
   DEFAULT_FORMATTING,
   type Comment,
 } from './converter';
-import {
-  parseMd,
-  convertMdToDocx,
-} from './md-to-docx';
+import { parseMd } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { preprocessCriticMarkup, findMatchingClose } from './critic-markup';
 
 const FIXTURE_PATH = path.join(__dirname, '..', 'test', 'fixtures', 'replies.docx');

@@ -116,7 +116,7 @@ describe('image-roundtrip properties', () => {
   it('P11: chunked-JSON image format mapping roundtrip', async () => {
     // We test the serialization/deserialization by going through the actual
     // custom property XML generation and extraction functions
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { extractImageFormatMapping } = await import('./converter');
     const JSZip = (await import('jszip')).default;
 
@@ -271,7 +271,8 @@ describe('image-roundtrip properties', () => {
   });
 
   it('exports both images and the text after them in one HTML block', async () => {
-    const { convertMdToDocx, parseMd } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
+    const { parseMd } = await import('./md-to-docx');
     const { convertDocx } = await import('./converter');
     const { dir, cleanup } = setupTempImage();
     try {
@@ -291,7 +292,7 @@ describe('image-roundtrip properties', () => {
 
   // Feature: image-roundtrip, Property 2: Dimension roundtrip
   it('P2: explicit dimensions survive MD→DOCX→MD roundtrip', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
 
     await fc.assert(
@@ -320,7 +321,7 @@ describe('image-roundtrip properties', () => {
   });
 
   it('autofits an oversized image to the page text width and preserves its aspect ratio', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
 
     const { dir, cleanup } = setupTempImage();
@@ -342,7 +343,7 @@ describe('image-roundtrip properties', () => {
   });
 
   it('uses the wider writable width inside a landscape section', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
 
     const { dir, cleanup } = setupTempImage();
@@ -361,7 +362,7 @@ describe('image-roundtrip properties', () => {
 
   it('uses the wider writable width in a table\'s own landscape section', async () => {
     // An image in the table took the width of a portrait page's text
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
 
     const { dir, cleanup } = setupTempImage();
@@ -393,7 +394,7 @@ describe('image-roundtrip properties', () => {
   ])('fits an oversized image in %s to the narrowest of the template\'s columns %s', async (_, __, cols, md, width) => {
     // An image took the width of the page's text, which two columns share,
     // so it ran over its column
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const fs = require('fs');
@@ -441,7 +442,7 @@ describe('image-roundtrip properties', () => {
   ])('fits an oversized image in %s, under a landscape template of %s, to the page that section has', async (_, __, cols, md, width) => {
     // The last section keeps the template's page, on its side, but an image
     // took the width of an upright page's text
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const fs = require('fs');
@@ -482,7 +483,7 @@ describe('image-roundtrip properties', () => {
     // The text's width took no account of the gutter, so an image ran
     // into it, and columns of their own widths were scaled to fit the
     // text and the gutter both
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const fs = require('fs');
@@ -529,7 +530,7 @@ describe('image-roundtrip properties', () => {
     // of them took the template's columns' space, not that of the columns
     // the section has, so they took the whole text, 624 px, where each is
     // 288
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const fs = require('fs');
@@ -574,7 +575,7 @@ describe('image-roundtrip properties', () => {
     // A note took the orientation of the section export wrote last, so a
     // footnote on an upright page ran over it under a landscape template,
     // and one on a landscape page took an upright page's width
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const fs = require('fs');
@@ -608,7 +609,7 @@ describe('image-roundtrip properties', () => {
     // Export writes settings of its own, without the template's endnote
     // position, and a section's own, which its breaks take, is ignored
     // (ECMA-376 Part 1 §17.11.22), so its endnotes are at the document's end
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
     const template = await JSZip.loadAsync((await convertMdToDocx('x')).docx);
     const xml = await template.file('word/document.xml')!.async('string');
@@ -631,7 +632,7 @@ describe('image-roundtrip properties', () => {
 
   // Feature: image-roundtrip, Property 3: Alt text roundtrip
   it('P3: alt text survives MD→DOCX→MD roundtrip', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const arbAlt = fc.stringMatching(/^[a-zA-Z0-9 ]{1,30}$/).filter(s => !s.includes(']') && s.length > 0);
 
@@ -657,7 +658,7 @@ describe('image-roundtrip properties', () => {
 
   // Feature: image-roundtrip, Property 4: Syntax format roundtrip
   it('P4: image syntax format (md vs html) survives MD→DOCX→MD roundtrip', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
 
     await fc.assert(
@@ -687,7 +688,7 @@ describe('image-roundtrip properties', () => {
 
   // Feature: image-roundtrip, Property 7: DOCX image structure validity
   it('P7: exported DOCX contains image binary, relationship, content type, and w:drawing', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
 
     const { dir, cleanup } = setupTempImage();
@@ -722,7 +723,7 @@ describe('image-roundtrip properties', () => {
 
   // Feature: image-roundtrip, Property 8: Image deduplication
   it('P8: multiple references to same image produce one media entry and one relationship', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
 
     const { dir, cleanup } = setupTempImage();
@@ -751,7 +752,7 @@ describe('image-roundtrip properties', () => {
 
   // Feature: image-roundtrip, Property 12: Footnote HTML image format stored in separate custom property
   it('P12: <img> in footnote body writes MANUSCRIPT_NOTE_IMAGE_FORMATS_ custom property', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { extractNoteImageFormatMapping } = await import('./converter');
     const JSZip = (await import('jszip')).default;
 
@@ -776,7 +777,7 @@ describe('image-roundtrip properties', () => {
 
   // Feature: image-roundtrip, Property 13: Mixed document + footnote image formats stay separate
   it('P13: document-body md image + footnote html image use separate format maps', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { extractImageFormatMapping, extractNoteImageFormatMapping } = await import('./converter');
     const JSZip = (await import('jszip')).default;
 
@@ -819,7 +820,7 @@ describe('image-roundtrip properties', () => {
     /** The Markdown import writes for an image whose alt text Word has as
      *  `alt`, the alt text export gives it back, and the Markdown of that */
     async function altRoundTrip(alt: string) {
-      const { convertMdToDocx } = await import('./md-to-docx');
+      const { convertMdToDocx } = await import('../test/paper');
       const { convertDocx } = await import('./converter');
       const JSZip = (await import('jszip')).default;
       const { dir, cleanup } = setupTempImage();
@@ -852,7 +853,7 @@ describe('image-roundtrip properties', () => {
 
     /** The descr export writes for an image's Markdown */
     async function exportedDescr(markdown: string) {
-      const { convertMdToDocx } = await import('./md-to-docx');
+      const { convertMdToDocx } = await import('../test/paper');
       const JSZip = (await import('jszip')).default;
       const { dir, cleanup } = setupTempImage();
       try {
@@ -874,7 +875,7 @@ describe('image-roundtrip properties', () => {
     });
 
     it('reads back alt text whose lines the Markdown wraps as one line', async () => {
-      const { convertMdToDocx } = await import('./md-to-docx');
+      const { convertMdToDocx } = await import('../test/paper');
       const { convertDocx } = await import('./converter');
       const { dir, cleanup } = setupTempImage();
       try {

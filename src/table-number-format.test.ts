@@ -4,7 +4,7 @@ import { applyTableNumberSourceEdits, formatTableNumbers, mayFormatTables, valid
 import { GRID_TABLE_PLACEHOLDER_PREFIX, gridTableSourceAt, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { fastestRun } from './test-timing';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 
 describe('table number formatting', () => {

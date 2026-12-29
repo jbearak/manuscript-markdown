@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { createMarkdownItWithPlugin } from './test-helpers';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { markedRevisionHeader, placeRevisionHeaders, revisionHeaderAt } from './revision-metadata';
 
 // bun test runs in UTC, the timezone a paper with none writes credits in
@@ -71,10 +71,11 @@ test('a configured author stays in Word only, even alongside a real Word edit wi
   const { zip, xml } = await exported(md);
   expect(xml.match(/w:author="Alex Kim"/g)).toHaveLength(4);
   expect(xml).not.toContain('w:date=');
-  // Word gives an existing insertion a time and adds a new deletion without one.
+  // Word gives an existing insertion a time, and one of its own, which
+  // tells them from export's: it can give any change another ID
   zip.file(path, xml.replace('w:author="Alex Kim"', 'w:author="Alex Kim" w:date="' + date + '"')
-    .replace('</w:p>', '<w:del w:id="91" w:author="Alex Kim"><w:r><w:delText>x</w:delText></w:r></w:del></w:p>'));
-  const expected = md.replace('++}', '++}' + by) + '{--x--}{@Alex Kim}';
+    .replace('</w:p>', '<w:del w:id="91" w:author="Alex Kim" w:date="' + date + '"><w:r><w:delText>x</w:delText></w:r></w:del></w:p>'));
+  const expected = md.replace('++}', '++}' + by) + '{--x--}' + by;
   expect(await body(await zip.generateAsync({ type: 'uint8array' }))).toBe(expected);
   for (const author of ['', 'Alex Kim']) {
     expect(await body((await exported(md, author)).docx)).toBe(md);

@@ -1,0 +1,28 @@
+import { readFileSync, statSync } from 'fs';
+import { basename, dirname, resolve } from 'path';
+import { convertDocx } from '../src/converter';
+import { convertMdToDocx } from '../src/md-to-docx';
+import type { EmbedResolver } from '../src/embed-preprocess';
+import { parseFrontmatter } from '../src/frontmatter';
+import { markdownFileOutput } from '../src/markdown-embed-import';
+import { projectFiles } from '../src/project-files';
+
+const read = (file: string): Uint8Array | null => {
+  try { return statSync(file).isFile() ? new Uint8Array(readFileSync(file)) : null; } catch { return null; }
+};
+const embedResolver: EmbedResolver = { resolveRelative: (from, path) => resolve(dirname(from), path), readFile: read };
+
+/** The files of the paper at `file`, whose text is `paper`, that a trip to
+ *  Word and back changes, each with what it was and what came back: the
+ *  paper, each section it includes, and its .bib file. It writes nothing. */
+export async function changedFiles(file: string, paper: string): Promise<Array<[name: string, was: string, came: string]>> {
+  const folder = dirname(file), named = parseFrontmatter(paper.replace(/^\uFEFF/, '')).metadata.bibliography;
+  const bib = [named, named && named + '.bib', basename(file, '.md') + '.bib'].flatMap(name => name ? read(resolve(folder, name)) ?? [] : [])[0];
+  const bibtex = bib && new TextDecoder().decode(bib);
+  const { docx } = await convertMdToDocx(paper.replace(/^\uFEFF/, ''), { bibtex, documentPath: file, sourceDir: folder, embedResolver, authorName: 'Author', file: paper });
+  const output = markdownFileOutput(file, () => true);
+  const back = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: () => output.pictures(projectFiles(() => [folder], '')), existingBibtex: bibtex });
+  const files: Array<[string, string, string]> = [[file, paper, back.markdown], ...[...back.markdownFiles ?? []].map(([name, came]): [string, string, string] => [resolve(folder, name), readFileSync(resolve(folder, name), 'utf8'), came])];
+  if (bibtex && back.bibtex) files.push([named ?? basename(file, '.md') + '.bib', bibtex, back.bibtex]);
+  return files.filter(([, was, came]) => was !== came);
+}

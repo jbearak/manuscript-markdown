@@ -4,7 +4,7 @@
 // distinct from ### {++heading++} (heading paragraph with inserted text runs).
 import { describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 
 function stripFrontmatter(md: string): string {

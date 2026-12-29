@@ -171,10 +171,14 @@ const backticks: RuleInline = (state, silent) => {
   if (!silent) {
     const token = state.push('code_inline', 'code', 0);
     token.markup = markup;
+    token.at = [pos, close + markup.length];
     // Its line ends are spaces, and one space at both ends isn't its text,
     // unless that's all spaces (CommonMark §6.1)
     const content = src.slice(start, close).replace(/\n/g, ' ');
     token.content = content.startsWith(' ') && content.endsWith(' ') && /[^ ]/.test(content) ? content.slice(1, -1) : content;
+    // How many spaces are after each of its line ends, for export (see lineEndsOf in block-layout.ts)
+    const lineEnds = src.slice(start, close).split('\n').slice(1).map(line => /^[ \t]*/.exec(line)![0].length);
+    if (lineEnds.length > 0) token.meta = { lineEnds };
   }
   state.pos = close + markup.length;
   return true;
@@ -182,7 +186,7 @@ const backticks: RuleInline = (state, silent) => {
 
 /** Where a link's or an image's address and title, in its parentheses, or
  *  its reference after its label, ends, or undefined where there's neither */
-function linkTarget(state: StateInline, labelStart: number, labelEnd: number, image: boolean): { href: string; title: string; end: number } | undefined {
+function linkTarget(state: StateInline, labelStart: number, labelEnd: number, image: boolean): { href: string; title: string; end: number; label?: string } | undefined {
   const { src, posMax: max, md } = state;
   const skipSpaces = (at: number) => {
     while (at < max && (isSpace(src.charCodeAt(at)) || src.charCodeAt(at) === 0x0A)) at++;
@@ -228,8 +232,9 @@ function linkTarget(state: StateInline, labelStart: number, labelEnd: number, im
   }
   // [label][] and [label] name the text itself
   label ||= src.slice(labelStart, labelEnd);
-  const found = references[normalizeReference(label)];
-  return found && { href: found.href, title: found.title, end };
+  label = normalizeReference(label);
+  const found = references[label];
+  return found && { href: found.href, title: found.title, end, label };
 }
 
 const link: RuleInline = (state, silent) => {
@@ -246,10 +251,14 @@ const link: RuleInline = (state, silent) => {
     const open = state.push('link_open', 'a', 1);
     open.attrs = [['href', target.href]];
     if (target.title) open.attrs.push(['title', target.title]);
+    // What's after its text's ], as written, for export (see linkTail in
+    // md-to-docx-parse.ts), and the definition that's from
+    open.meta = { tail: src.slice(labelEnd + 1, target.end), definition: target.label };
+    open.at = [pos, pos + 1];
     state.linkLevel++;
     md.inline.tokenize(state);
     state.linkLevel--;
-    state.push('link_close', 'a', -1);
+    state.push('link_close', 'a', -1).at = [labelEnd, target.end];
   }
   state.pos = target.end;
   state.posMax = posMax;
@@ -273,6 +282,7 @@ const image: RuleInline = (state, silent) => {
     if (target.title) token.attrs.push(['title', target.title]);
     token.children = children;
     token.content = content;
+    if (target.label !== undefined) token.meta = { reference: src.slice(pos, target.end), definition: target.label };
   }
   state.pos = target.end;
   return true;
@@ -339,7 +349,9 @@ const htmlInline: RuleInline = (state, silent) => {
   if (end === -1) return false;
   if (!silent) {
     const tag = src.slice(pos, end);
-    state.push('html_inline', '', 0).content = tag;
+    const token = state.push('html_inline', '', 0);
+    token.content = tag;
+    token.at = [pos, end];
     // A bare address in HTML's link is none
     if (/^<a[>\s]/i.test(tag)) state.linkLevel++;
     if (/^<\/a\s*>/i.test(tag)) state.linkLevel--;

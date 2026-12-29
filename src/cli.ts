@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { readRegularFileSync } from './regular-file';
 import { MAX_DOCX_BYTES } from './zip-budget';
-import { MAX_BIBLIOGRAPHY_BYTES, bibliographyTextToMerge } from './bibliography-paths';
+import { MAX_BIBLIOGRAPHY_BYTES, bibliographyCandidatePaths, bibliographyTextToMerge } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
@@ -660,14 +660,23 @@ async function runWordCount(options: CliOptions, isDocx: boolean) {
 }
 
 async function runDocxToMd(options: CliOptions) {
-  const { convertDocx } = await import('./converter');
+  const { convertDocx, extractBibliographyPath } = await import('./converter');
   const { markdownFileOutput } = await import('./markdown-embed-import');
   // Not a FIFO or device, whose read never ends (see regular-file.ts)
   const data = new Uint8Array(readRegularFileSync(options.inputPath, MAX_DOCX_BYTES));
 
-  const { mdPath, bibPath } = deriveDocxToMdPaths(options.inputPath, options.outputPath);
+  const { mdPath, bibPath: ownBibPath } = deriveDocxToMdPaths(options.inputPath, options.outputPath);
   // Check output conflicts up-front so dual conflicts are reported together.
-  assertNoDocxToMdConflicts(mdPath, bibPath, options.force);
+  assertNoDocxToMdConflicts(mdPath, ownBibPath, options.force);
+
+  // The .bib file the paper names, where it has it, and it's in the project:
+  // anyone can have made the Word file. It's written over only with --force.
+  const project = cliProject(options.roots);
+  const named = await extractBibliographyPath(data);
+  const paperBib = named === null ? undefined : bibliographyCandidatePaths(named, path.dirname(mdPath)).find(file =>
+    !isForeignNetworkPath(file, mdPath) && project.has(file, path.resolve(mdPath)) && !isSymlinkSync(file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile());
+  const paperBibtex = paperBib && readBibIfRegular(paperBib, bytes => bibliographyTextToMerge(bytes, paperBib));
+  const bibPath = paperBib && options.force ? paperBib : ownBibPath;
 
   // When --force is set and a .bib already exists, read it so Layer 3
   // can preserve uncited entries and original ordering during overwrite.
@@ -675,11 +684,11 @@ async function runDocxToMd(options: CliOptions) {
   // Not through a symlink, which writeOutputFile replaces with a regular
   // file: merged into it, the text of whatever the link leads to would be
   // copied, verbatim, into the folder the .docx came in
-  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
+  const existingBibtex = paperBibtex ?? (isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath)));
   const sections = markdownFileOutput(mdPath, () => options.force);
   const result = await convertDocx(data, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
-    pictures: () => sections.pictures(cliProject(options.roots)),
+    pictures: () => sections.pictures(project),
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
     trackedChangeAttribution: options.trackedChangeAttribution,
@@ -694,13 +703,15 @@ async function runDocxToMd(options: CliOptions) {
   // Both checked before either is written, so a .bib refused after the
   // .md is written leaves no .md without it
   assertWritableOutput(mdPath);
-  if (result.bibtex) assertWritableOutput(bibPath);
+  // None where it has all the references already, as they are
+  const bibtex = result.bibtex === paperBibtex ? '' : result.bibtex;
+  if (bibtex) assertWritableOutput(bibPath);
   const written = await sections.write(result.markdownFiles, result.images, () => writeOutputFile(mdPath, result.markdown));
   console.log(mdPath);
   for (const file of written) console.log(file);
 
-  if (result.bibtex) {
-    writeOutputFile(bibPath, result.bibtex);
+  if (bibtex) {
+    writeOutputFile(bibPath, bibtex);
     console.log(bibPath);
   }
 
@@ -868,6 +879,7 @@ async function runMdToDocx(options: CliOptions) {
     embedResolver,
     strictValues: options.strict,
     format,
+    file: fs.readFileSync(options.inputPath, 'utf8'),
   });
 
   // A value's warning with where it is, in place of export's own

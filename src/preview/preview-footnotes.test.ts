@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import { convertDocx } from '../converter';
-import { convertMdToDocx } from '../md-to-docx';
+import { convertMdToDocx } from '../../test/paper';
 import { describe, expect, test } from 'bun:test';
 import { createMarkdownItWithPlugin } from '../test-helpers';
 import type { PreviewMarkup } from './manuscript-markdown-plugin';

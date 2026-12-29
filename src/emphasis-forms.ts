@@ -1,0 +1,225 @@
+// How a paper writes its emphasis: with * or _, or a tag, as <b>, and in
+// which order where more than one is around the same text, as **[a](u)** or
+// [**a**](u), or ==**a**== or **==a==**, with a highlight, a tracked change
+// or a script too. Word has only which text is bold, so import writes one form,
+// and export notes the emphasis the paper writes otherwise, by which of the
+// paragraph's it is, counting each that starts and ends where another does
+// once.
+import { pushAll } from './arrays';
+import { findMatchingClose } from './critic-markup';
+import { inlineReading, visitInline } from './inline-reading';
+import { HTML_FORMAT_TAG_RE } from './md-to-docx-parse';
+import { charactersOf, delimitersIn } from './written-characters';
+
+/** The emphasis the paper has in another form, each by its number and what
+ *  it starts with, from the outermost: *, _, **, __, ~~, a tag, a link's [,
+ *  a highlight's == or {==, or a change's {++ or {--. One in emphasis of its own kind, as **b** in **a **b** c**, which Word
+ *  doesn't have, is by the characters of the text it's from and up to. */
+export type EmphasisForms = Array<[number, string[]] | [from: number, forms: [string], to: number]>;
+
+/** The forms of most of the paper's emphasis, where that's not * */
+export interface UsualEmphasis { italic?: '_'; bold?: '__' }
+
+type Kind = 'change' | 'link' | 'italic' | 'bold' | 'strikethrough' | 'underline' | 'highlight' | 'sup' | 'sub';
+
+const TAGS: Record<string, Kind> = { b: 'bold', strong: 'bold', i: 'italic', em: 'italic', s: 'strikethrough', del: 'strikethrough', strike: 'strikethrough', u: 'underline', sup: 'sup', sub: 'sub' };
+const TYPES: Record<string, Kind> = { em: 'italic', strong: 'bold', s: 'strikethrough', link: 'link', highlight: 'highlight' };
+// From the outermost, as import writes them around one text
+const ORDER: Kind[] = ['change', 'link', 'italic', 'bold', 'strikethrough', 'underline', 'highlight', 'sup', 'sub'];
+// Those that are more than how text is written, so each has what import has
+// for it, as a link's address
+const OWN = new Set<Kind>(['change', 'link', 'highlight', 'underline', 'sup', 'sub']);
+const FORM = /^(?:\*\*?|__?|~~|\[|\{?==|\{\+\+|\{--|<(?:b|strong|i|em|s|del|strike|u|sup|sub)>)$/i;
+
+const kindOf = (form: string): Kind => form === '[' ? 'link' : form.endsWith('==') ? 'highlight' : form[0] === '{' ? 'change' : form === '~~' ? 'strikethrough' : form[0] === '<' ? TAGS[form.slice(1, -1).toLowerCase()] : form.length === 2 ? 'bold' : 'italic';
+
+/** Emphasis around the same text: what each starts with, from the
+ *  outermost, and all of its opener and its closer, and where all their
+ *  openers and all their closers are */
+interface Group { forms: string[]; edges: Array<[string, string]>; opener: [number, number]; closer: [number, number] }
+
+interface Span { form: string; opener: [number, number]; closer?: [number, number] }
+
+/** The emphasis in `markdown`, but for that in emphasis of its own kind,
+ *  which `again` gets */
+function groupsOf(markdown: string, again: Span[] = []): Group[] {
+  const spans: Span[] = [];
+  // Each kind that's open, which a change's text neither closes nor opens
+  // outside it, as its delimiters pair within it
+  const open: Array<{ kind: Kind; span: Span }> = [];
+  const start = (kind: Kind, form: string, opener: [number, number]) => {
+    const span: Span = { form, opener };
+    (open.some(one => one.kind === kind) ? again : spans).push(span);
+    open.push({ kind, span });
+  };
+  const end = (kind: Kind, closer: [number, number]) => {
+    let k = open.length - 1;
+    while (k >= 0 && open[k].kind !== kind) k--;
+    if (k !== -1) open.splice(k, 1)[0].span.closer = closer;
+  };
+  visitInline(markdown, (token, at) => {
+    if (token.type === 'critic_markup') {
+      const form = markdown.slice(at[0], at[0] + 3), header = CHANGE_HEADER_AT;
+      header.lastIndex = at[0] + 3;
+      // A comment on a highlight goes with it
+      let end = at[1];
+      if (form !== '{==') {
+        CREDIT_AT.lastIndex = end;
+        if (CREDIT_AT.test(markdown)) end = CREDIT_AT.lastIndex;
+      }
+      while (form === '{==' && markdown.startsWith('{>>', end)) {
+        const close = findMatchingClose(markdown, end + 3);
+        if (close === -1) break;
+        end = close + 3;
+      }
+      spans.push({ form, opener: [at[0], header.test(markdown) ? header.lastIndex : at[0] + 3], closer: [at[1] - 3, end] });
+      return;
+    }
+    const kind = TYPES[token.type.replace(/_(?:open|close)$/, '')];
+    if (kind) {
+      if (token.nesting === 1) start(kind, kind === 'link' ? '[' : kind === 'highlight' ? '==' : token.markup, at);
+      else end(kind, at);
+      return;
+    }
+    const tag = token.type === 'html_inline' ? HTML_FORMAT_TAG_RE.exec(token.content) : null, tagged = tag && TAGS[tag[2].toLowerCase()];
+    if (!tagged) return;
+    if (tag[1]) end(tagged, at);
+    else start(tagged, token.content, at);
+  });
+  spans.sort((a, b) => a.opener[0] - b.opener[0]);
+  const groups: Group[] = [];
+  let last: Group | undefined;
+  for (const { form, opener, closer } of spans) {
+    if (!closer) continue;
+    const edges: [string, string] = [markdown.slice(...opener), markdown.slice(...closer)];
+    if (last && last.opener[1] === opener[0] && last.closer[0] === closer[1]) {
+      last.forms.push(form);
+      last.edges.push(edges);
+      last.opener = [last.opener[0], opener[1]];
+      last.closer = [closer[0], last.closer[1]];
+    } else groups.push(last = { forms: [form], edges: [edges], opener, closer });
+  }
+  return groups;
+}
+
+// A change's credit after it, and after its opener, until all the Markdown
+// is written
+const CREDIT_AT = /\{@[^{}]*\}/y;
+const CHANGE_HEADER_AT = /\{\u0010[^\u0012]*\u0012\}/y; // eslint-disable-line no-control-regex
+
+/** What import writes around text in emphasis of `forms`' kinds */
+const usualForms = (forms: readonly string[], { italic = '*', bold = '**' }: { italic?: string; bold?: string }): string[] =>
+  [...forms].sort((a, b) => ORDER.indexOf(kindOf(a)) - ORDER.indexOf(kindOf(b))).map(form => ({ italic, bold, strikethrough: '~~' })[kindOf(form) as string] ?? form);
+
+const holdsEmphasis = (text: string): boolean => /[*_~]|\[|==|\{[+-]|<[biesu]/i.test(text);
+
+/** The forms of the emphasis of most of `texts` */
+export function usualEmphasis(texts: readonly string[]): UsualEmphasis | undefined {
+  let italic = 0, bold = 0;
+  for (const text of texts) {
+    if (!text.includes('_')) {
+      // None of its is _, so only how many of * there are is wanted
+      italic -= text.match(/(?<![\\*])\*(?![\s*])[^*]*\*/g)?.length ?? 0;
+      bold -= text.match(/(?<![\\*])\*\*(?![\s*])[^*]*\*\*/g)?.length ?? 0;
+      continue;
+    }
+    for (const { forms } of groupsOf(text)) {
+      for (const form of forms) {
+        if (form === '_' || form === '*') italic += form === '_' ? 1 : -1;
+        else if (form === '__' || form === '**') bold += form === '__' ? 1 : -1;
+      }
+    }
+  }
+  return italic > 0 || bold > 0 ? { ...italic > 0 ? { italic: '_' } : {}, ...bold > 0 ? { bold: '__' } : {} } : undefined;
+}
+
+/** The emphasis of a paragraph's text, or a table's cells', that isn't in
+ *  the form import gives it, or undefined with none */
+export function emphasisForms(texts: readonly string[], usual: UsualEmphasis = {}): EmphasisForms | undefined {
+  const found: EmphasisForms = [], within: EmphasisForms = [];
+  let count = 0, length = 0;
+  for (const text of texts) {
+    const again: Span[] = [];
+    for (const { forms } of holdsEmphasis(text) ? groupsOf(text, again) : []) {
+      if (forms.join() !== usualForms(forms, usual).join()) found.push([count, forms]);
+      count++;
+    }
+    const at = charactersIn(text).map(character => character.at);
+    for (const { form, opener, closer } of again) {
+      const from = at.findIndex(one => one >= opener[1]), to = closer ? at.findIndex(one => one >= closer[0]) : -1;
+      if (from !== -1 && closer && FORM.test(form) && form !== '[') within.push([length + from, [form], length + (to === -1 ? at.length : to)]);
+    }
+    length += at.length;
+  }
+  pushAll(found, within);
+  return found.length > 0 ? found : undefined;
+}
+
+/** Whether `read`, from a document, is EmphasisForms */
+export const isEmphasisForms = (read: unknown): read is EmphasisForms => Array.isArray(read)
+  && read.every(entry => Array.isArray(entry) && (entry.length === 2 || entry.length === 3 && Number.isInteger(entry[2]) && entry[1]?.length === 1)
+    && Number.isInteger(entry[0]) && Array.isArray(entry[1]) && entry[1].every(form => typeof form === 'string' && FORM.test(form)));
+
+/** The characters of a text, without its delimiters and what's in code */
+const charactersIn = (text: string) => [...charactersOf(text, inlineReading(text).isVerbatim, delimitersIn(text))];
+
+/** Writes in a paragraph's or table's text, in turn, the emphasis the paper
+ *  has in emphasis of its own kind, where it reads the same */
+function emphasisAgainWriter(paper: EmphasisForms | undefined): (markdown: string) => string {
+  const within = (paper ?? []).flatMap(entry => entry.length === 3 ? [entry] : []);
+  if (within.length === 0) return markdown => markdown;
+  let length = 0;
+  return markdown => {
+    const characters = charactersIn(markdown), start = length;
+    length += characters.length;
+    for (const [from, [form], to] of within) {
+      if (from < start || to > length || to <= from) continue;
+      // Where they are with those before in it
+      const now = charactersIn(markdown), last = now[to - start - 1];
+      if (!last) continue;
+      const opener = now[from - start].at, closer = last.at + last.written.length;
+      const next = markdown.slice(0, opener) + form + markdown.slice(opener, closer) + (form[0] === '<' ? '</' + form.slice(1) : form) + markdown.slice(closer);
+      if (inlineReading(next).read === inlineReading(markdown).read) markdown = next;
+    }
+    return markdown;
+  };
+}
+
+/** Writes the emphasis of a paragraph's or table's text, in turn, in the
+ *  paper's forms, where it reads the same */
+export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmphasis = {}): (markdown: string) => string {
+  const papers = new Map(paper?.flatMap(entry => entry.length === 2 ? [entry] : []));
+  let count = 0;
+  const writeAgain = emphasisAgainWriter(paper);
+  const write = (markdown: string): string => {
+    if (papers.size === 0 && !usual.italic && !usual.bold || !holdsEmphasis(markdown)) return markdown;
+    const changes: Array<Array<[number, number, string]>> = [];
+    for (const group of groupsOf(markdown)) {
+      const own = papers.get(count++);
+      const forms = own ?? (group.forms.some(form => form[0] === '<' && !OWN.has(kindOf(form))) ? group.forms : usualForms(group.forms, usual));
+      const kinds = (of: string[]) => of.map(kindOf).sort().join();
+      if (forms.join() === group.forms.join() || kinds(forms) !== kinds(group.forms)) continue;
+      const edges = forms.map((form): [string, string] => OWN.has(kindOf(form)) ? group.edges[group.forms.findIndex(one => kindOf(one) === kindOf(form))]
+        : [form, form[0] === '<' ? '</' + form.slice(1) : form]);
+      changes.push([[...group.opener, edges.map(([open]) => open).join('')], [...group.closer, edges.map(([, close]) => close).reverse().join('')]]);
+    }
+    if (changes.length === 0) return markdown;
+    const withChanges = (some: typeof changes) => {
+      let out = '', from = 0;
+      for (const [start, end, text] of some.flat().sort((a, b) => a[0] - b[0])) {
+        out += markdown.slice(from, start) + text;
+        from = end;
+      }
+      return out + markdown.slice(from);
+    };
+    const { read } = inlineReading(markdown);
+    if (inlineReading(withChanges(changes)).read === read) return withChanges(changes);
+    let kept: typeof changes = [];
+    for (const change of changes.slice(0, MOST_TRIED)) if (inlineReading(withChanges([...kept, change])).read === read) kept = [...kept, change];
+    return withChanges(kept);
+  };
+  return markdown => writeAgain(write(markdown));
+}
+
+/** The most of a paragraph's emphasis each tried apart */
+const MOST_TRIED = 50;

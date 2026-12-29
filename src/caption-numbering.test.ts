@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'path';
 import JSZip from 'jszip';
 import { convertDocx, extractZoteroCitations } from './converter';
 import { findCrossRefProblems } from './lsp/crossref-language';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { createMarkdownItWithPlugin, renderWithPlugin, withoutCitationMarkup } from './test-helpers';
 
 const dir = mkdtempSync(join(tmpdir(), 'caption-numbers-'));

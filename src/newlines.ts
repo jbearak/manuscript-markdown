@@ -16,3 +16,21 @@ export function normalizeNewlines(text: string): string {
 export function splitLinesKeepingOffsets(text: string): string[] {
   return text.split(/\n|\r(?!\n)/);
 }
+
+/** What a file has that its text, as it's read, lacks */
+export interface FileForm { bom?: true; crlf?: true }
+
+/** What `file`, a file's text as it is, has that it lacks as it's read, or
+ *  undefined with nothing. One with line ends of both kinds has neither. */
+export function fileFormOf(file: string): FileForm | undefined {
+  const crlf = file.includes('\r\n') && !/(?<!\r)\n|\r(?!\n)/.test(file), bom = file.startsWith('\uFEFF');
+  return crlf || bom ? { ...bom ? { bom } : {}, ...crlf ? { crlf } : {} } : undefined;
+}
+
+/** `text` as a file of that form has it */
+export const asFile = (text: string, form: FileForm | undefined): string =>
+  (form?.bom ? '\uFEFF' : '') + (form?.crlf ? text.replace(/\r?\n/g, '\r\n') : text);
+
+/** Whether `read`, from a document, is a file's form */
+export const isFileForm = (read: unknown): read is FileForm => typeof read === 'object' && read !== null
+  && [(read as FileForm).bom, (read as FileForm).crlf].every(on => on === undefined || on === true);

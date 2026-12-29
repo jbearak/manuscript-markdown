@@ -194,7 +194,8 @@ export class Markdown {
   }
 
   /** The tokens of `src`. `env` is the parse's own, which gets its link
-   *  definitions, in `references`. */
+   *  definitions, in `references`, and the lines each is on, up to the one
+   *  after it, with its label, in `definitions`. */
   parse(src: string, env: object): Token[] {
     return this.read(src, env, false);
   }

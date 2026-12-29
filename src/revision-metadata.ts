@@ -13,6 +13,9 @@ import { formatLocalIsoMinute } from './local-time';
 export interface RevisionMetadata {
   author?: string;
   date?: string;
+  /** Which of changes alike this is one of, where the paper has them apart
+   *  (see changeMarkName) */
+  span?: number;
 }
 
 // A character as its UTF-8 percent escapes, which reading decodes
@@ -53,12 +56,31 @@ function validDate(value: string): boolean {
 // and so is quoting text after a change that would read as one. Outside a
 // conversion, as when a test calls ommlToLatex itself, credits are written
 // in the system's timezone; convertDocx always sets it.
-interface Attribution { on: boolean; timezone?: string }
+interface Attribution { on: boolean; timezone?: string; dates?: Record<string, string> }
 const attribution = new AsyncLocalStorage<Attribution>();
 
 /** `convert` writing a credit for each change only if `on` */
 export function withRevisionHeaders<T>(on: boolean, convert: () => Promise<T>): Promise<T> {
   return attribution.run({ on }, convert);
+}
+
+/** What `read` gives where changes' credits aren't written */
+export const withoutRevisionHeaders = <T>(read: () => T): T => attribution.run({ on: false }, read);
+
+/** Has this conversion write each of `dates`, as Word has it, as the paper does */
+export function writeDatesAs(dates: Record<string, string>): void {
+  const store = attribution.getStore();
+  if (store) store.dates = dates;
+}
+
+/** A comment's or a change's date from Word as the paper has it, or to the
+ *  minute in `timezone` */
+export const paperDate = (date: string, timezone?: string): string => attribution.getStore()?.dates?.[date] ?? formatLocalIsoMinute(date, timezone);
+
+/** Has this conversion write credits, as for a paper that has some */
+export function writeRevisionHeaders(): void {
+  const store = attribution.getStore();
+  if (store) store.on = true;
 }
 
 /** Whether this conversion writes credits, as revisionHeader does */
@@ -78,7 +100,7 @@ export function revisionHeader(revision?: RevisionMetadata): string {
   if (store?.on === false || !revision?.author?.trim()) return '';
   let date = '';
   if (revision.date) {
-    try { date = ' (' + formatLocalIsoMinute(revision.date, store?.timezone) + ')'; } catch { /* no date */ }
+    try { date = ' (' + paperDate(revision.date, store?.timezone) + ')'; } catch { /* no date */ }
   }
   return '{@' + encodeName(revision.author) + date + '}';
 }
@@ -86,6 +108,7 @@ export function revisionHeader(revision?: RevisionMetadata): string {
 /** Whether changes of `a` and `b` are credited alike as written, which
  *  decides whether they join: two edits in the same minute read as one */
 export function sameCredit(a: RevisionMetadata, b: RevisionMetadata): boolean {
+  if (a.span !== b.span) return false;
   if (attribution.getStore()?.on) return revisionHeader(a) === revisionHeader(b);
   return a.author === b.author && a.date === b.date;
 }

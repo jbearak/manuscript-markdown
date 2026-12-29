@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
 import { ARRAY_KEYS, SINGLE_VALUE_KEYS, blockListAfter, parseFrontmatter } from './frontmatter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { fastestRun } from './test-timing';
 
@@ -16,7 +16,8 @@ async function wordParts(markdown: string): Promise<{ document: string; styles: 
   return {
     document: (await part('word/document.xml')).replace(/ w:rsid\w*="[^"]*"/g, ''),
     styles: await part('word/styles.xml'),
-    custom: await part('docProps/custom.xml'),
+    // But for how the frontmatter is written, which import gives back
+    custom: (await part('docProps/custom.xml')).replace(/<property [^>]*name="MANUSCRIPT_FRONTMATTER_AS_WRITTEN_\d+">.*?<\/property>/gs, '').replace(/ pid="\d+"/g, '').replace(/\n+/g, '\n'),
     creator: (await part('docProps/core.xml')).match(/<dc:creator>(.*?)<\/dc:creator>/)?.[1],
     warnings,
   };
@@ -241,21 +242,14 @@ describe('a block list in frontmatter in Word', () => {
   });
 
   it.each([
-    ['a title', 'title:\n  - One\n  - Two', 'title: One\ntitle: Two'],
-    ['an author', 'author:\n  - Jane Doe', 'author: Jane Doe'],
-    ['heading fonts', 'header-font:\n  - Georgia\n  - Arial', 'header-font: [Georgia, Arial]'],
-    ['a title font', 'title:\n  - One\ntitle-font:\n  - Georgia', 'title: One\ntitle-font: Georgia'],
-    ['column widths', 'table-col-widths:\n  - 2\n  - 1', 'table-col-widths: 2 1'],
-    ['a bibliography', 'bibliography:\n  - refs.bib', 'bibliography: refs.bib'],
-  ])('comes back from Word as %s import writes, which export reads the same', async (_, list, imported) => {
-    const markdown = fm(list);
-    const back = await importedFrontmatter(markdown);
-    expect(back).toContain(imported);
-    // The next trip gives Word the same
-    const again = '---\n' + back + '\n---\n\nP.\n';
-    expect((await wordParts(again)).document).toBe((await wordParts(markdown)).document);
-    expect((await wordParts(again)).styles).toBe((await wordParts(markdown)).styles);
-    expect(await importedFrontmatter(again)).toBe(back);
+    ['a title', 'title:\n  - One\n  - Two'],
+    ['an author', 'author:\n  - Jane Doe'],
+    ['heading fonts', 'header-font:\n  - Georgia\n  - Arial'],
+    ['a title font', 'title:\n  - One\ntitle-font:\n  - Georgia'],
+    ['column widths', 'table-col-widths:\n  - 2\n  - 1'],
+    ['a bibliography', 'bibliography:\n  - refs.bib'],
+  ])('comes back from Word as it is: %s', async (_, list) => {
+    expect(await importedFrontmatter(fm(list))).toBe(list);
   });
 });
 

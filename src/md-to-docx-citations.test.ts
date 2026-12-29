@@ -4,7 +4,8 @@ import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { generateCitation, orderPPr, orderRPr, generateCitationId, generateMathXml, escapeXml, generateMissingKeysXml, htmlToOoxmlRuns, generateFallbackText, bibliographyEntryAsShown, buildItemData, createCiteprocEngine, renderBibliography, renderCitationText, textElements } from './md-to-docx-citations';
 import { BibtexEntry, parseBibtex, serializeBibtex } from './bibtex-parser';
-import { parseMd, convertMdToDocx, type MdRun } from './md-to-docx';
+import { parseMd, type MdRun } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 /** Extract and parse the CSL_CITATION JSON from a Zotero field code XML string. */
@@ -158,7 +159,7 @@ describe('generateCitation', () => {
     const bibtex = '@article{smith2020,\n  author = {Smith, Jane},\n  title = {T},\n  journal = {J},\n  year = {2020},\n}';
     const md = 'A [@smith2020, p. 1\n2] b.';
     const markdown = (await convertDocx((await convertMdToDocx(md, { bibtex })).docx)).markdown;
-    expect(markdown.replace(/^---\n[\s\S]*?\n---\n\n?/, '')).toBe(md + '\n');
+    expect(markdown.replace(/^---\n[\s\S]*?\n---\n\n?/, '')).toBe(md);
   });
 
   it('produces single field code with multiple keys', () => {

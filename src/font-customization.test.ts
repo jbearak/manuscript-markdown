@@ -2,14 +2,8 @@ import { describe, it, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import {
-  stylesXml,
-  resolveFontOverrides,
-  applyFontOverridesToTemplate,
-  convertMdToDocx,
-  parseMd,
-  type FontOverrides,
-} from './md-to-docx';
+import { stylesXml, resolveFontOverrides, applyFontOverridesToTemplate, parseMd, type FontOverrides } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import { orderPPr } from './md-to-docx-citations';

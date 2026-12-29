@@ -8,7 +8,8 @@
 
 import { describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
-import { convertMdToDocx, parseMd } from './md-to-docx';
+import { parseMd } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { buildMarkdown, convertDocx, DEFAULT_FORMATTING, type ContentItem } from './converter';
 import { orderRPr } from './md-to-docx-citations';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';

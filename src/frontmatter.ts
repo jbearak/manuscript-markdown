@@ -60,6 +60,7 @@ export interface CustomStyleDef {
   spacingBefore?: number;  // points
   spacingAfter?: number;   // points
   paragraphIndent?: number | 'none'; // inches; 'none' = explicit zero first-line indent
+  undeclared?: true;       // in Word alone: a directive uses it, and the frontmatter doesn't define it
 }
 
 /**
@@ -1086,6 +1087,15 @@ export type FrontmatterLayout = Array<string | {
    * the document, which can't hold them.
    */
   key?: string;
+} | {
+  /** A key export reads, and its lines as written, with the comments and
+   *  blank lines before them, which import writes where they still give the
+   *  value the document has. */
+  as: string;
+  text: string;
+  /** Its value is the one the document would have without it, which import
+   *  can read as none (see fontKeyChangesNothing) */
+  implied?: boolean;
 }>;
 
 /**
@@ -1244,6 +1254,17 @@ function topLevelEntries(lines: readonly string[]): { key: string; yamlKey: stri
  * goes has an anchor, which a key held could refer to.
  */
 export function frontmatterLayout(markdown: string): FrontmatterLayout | undefined {
+  return readFrontmatterLayout(markdown, false);
+}
+
+/** The frontmatter's layout with each key export reads as it's written,
+ *  where that's not as import writes it: its quotes, units, comments and
+ *  blank lines */
+export function frontmatterAsWritten(markdown: string, changesNothing?: (key: string) => boolean): FrontmatterLayout | undefined {
+  return readFrontmatterLayout(markdown, true, changesNothing);
+}
+
+function readFrontmatterLayout(markdown: string, asWritten: boolean, changesNothing?: (key: string) => boolean): FrontmatterLayout | undefined {
   const range = frontmatterRange(markdown);
   if (!range) return undefined;
   const lines = normalizeNewlines(markdown.slice(range.yamlStart, range.closingStart)).slice(0, -1).split('\n');
@@ -1279,7 +1300,7 @@ export function frontmatterLayout(markdown: string): FrontmatterLayout | undefin
     }
     if ((PARTLY_READ_KEYS.has(entry.key) || !READ_KEYS.has(entry.key) && !READ_KEYS.has(entry.yamlKey)) && Object.keys(metadata).length === 0) {
       // With those right before it, as nothing goes between them
-      if (typeof last === 'object' && last.key === undefined) last.text += '\n' + entryLines.join('\n');
+      if (typeof last === 'object' && !('as' in last) && last.key === undefined) last.text += '\n' + entryLines.join('\n');
       else layout.push({ text: entryLines.join('\n') });
       unused = true;
       continue;
@@ -1289,7 +1310,30 @@ export function frontmatterLayout(markdown: string): FrontmatterLayout | undefin
     // as a literal value's that keeps its line ends, as `|+`, do
     let blank = 0;
     while (blank < entryLines.length && isBlankLine(entryLines[blank])) blank++;
-    if (typeof last === 'object' && blank > 0) last.text += '\n' + entryLines.slice(0, blank).join('\n');
+    if (typeof last === 'object' && !('as' in last) && blank > 0) last.text += '\n' + entryLines.slice(0, blank).join('\n');
+    else blank = 0;
+    if (asWritten) {
+      const key = fieldOrder[0];
+      const text = entryLines.slice(blank).join('\n');
+      const canonical = key === undefined ? undefined : canonicalKey(key);
+      if (fieldOrder.length === 1 && READ_KEYS.has(key)) {
+        if (!named.has(canonical!)) {
+          named.add(canonical!);
+          const isImplied = changesNothing?.(canonical!);
+          const isStandard = keyLines(metadata, key)?.join('\n') === text && !isImplied;
+          if (!isStandard) unused = true;
+          layout.push(isStandard ? key : { as: key, text, ...isImplied ? { implied: true } : {} });
+          continue;
+        }
+        // Another line of the title
+        const before = typeof last === 'string' ? last : last && 'as' in last ? last.as : undefined;
+        if (before === key && key === 'title') {
+          layout[layout.length - 1] = { as: key, text: (typeof last === 'string' ? keyLines(readFrontmatterLines(lines.slice(entries[entries.indexOf(entry) - 1].start, entry.start), []).metadata, key)!.join('\n') : (last as { text: string }).text) + '\n' + text };
+          unused = true;
+          continue;
+        }
+      }
+    }
     for (const key of fieldOrder) {
       if (!READ_KEYS.has(key) || named.has(key)) continue;
       named.add(key);
@@ -1299,16 +1343,8 @@ export function frontmatterLayout(markdown: string): FrontmatterLayout | undefin
   return unused ? layout : undefined;
 }
 
-/**
- * Serialize a Frontmatter object to a YAML frontmatter string.
- * Returns empty string if metadata has no fields. With a layout (see
- * frontmatterLayout), its keys export reads nothing from go back where they
- * were among the keys written from `metadata`, whose order is the
- * layout's, then `fieldOrder`'s for the rest, and a key in neither, as one
- * added in Word, goes after them all.
- */
-export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[], layout?: FrontmatterLayout): string {
-  const lines: string[] = [];
+/** What writes each key's lines, from `metadata`, to `lines` */
+function frontmatterEmitters(metadata: Frontmatter, lines: string[]): Record<string, () => void> {
   const emitArr = (key: string, arr: (string | number)[] | undefined) => {
     if (!arr || arr.length === 0) return;
     const items = arr.map(writtenArrayItem);
@@ -1391,7 +1427,33 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
     'fig-cap-location': () => { if (metadata.figCapLocation) lines.push('fig-cap-location: ' + metadata.figCapLocation); },
     'tbl-cap-location': () => { if (metadata.tblCapLocation) lines.push('tbl-cap-location: ' + metadata.tblCapLocation); },
   };
+  return emitters;
+}
 
+/** A key's lines as import writes them from `metadata`, or undefined for a
+ *  key it writes none for. Each is one line, though a value read from a
+ *  .docx, as its author or a style's font, has a line end, which would
+ *  start a key of its own, as bibliography, or end the front matter and
+ *  put the rest in the body. Its own keys only, as a stored field order can
+ *  name __proto__. */
+function keyLines(metadata: Frontmatter, key: string): string[] | undefined {
+  const lines: string[] = [];
+  const emitters = frontmatterEmitters(metadata, lines);
+  if (!Object.hasOwn(emitters, key)) return undefined;
+  emitters[key]();
+  return lines.map(line => line.replace(/[\r\n]+/g, ' '));
+}
+
+/**
+ * Serialize a Frontmatter object to a YAML frontmatter string.
+ * Returns empty string if metadata has no fields. With a layout (see
+ * frontmatterLayout), its keys export reads nothing from go back where they
+ * were among the keys written from `metadata`, whose order is the
+ * layout's, then `fieldOrder`'s for the rest, and a key in neither, as one
+ * added in Word, goes after them all.
+ */
+export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[], layout?: FrontmatterLayout): string {
+  const lines: string[] = [];
   // Default emission order (backward compatible)
   const defaultOrder = [
     'title', 'author', 'csl', 'locale', 'zotero-notes', 'notes', 'timezone',
@@ -1417,18 +1479,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   const order = fieldOrder && fieldOrder.length > 0 ? fieldOrder : defaultOrder;
   const emitted = new Set<string>();
 
-  // Each line an emitter writes is one line, though a value read from a
-  // .docx, as its author or a style's font, has a line end, which would
-  // start a key of its own, as bibliography, or end the front matter and
-  // put the rest in the body
-  const runEmitter = (key: string) => {
-    // Its own keys only, as a stored field order can name __proto__
-    const emitter = Object.hasOwn(emitters, key) ? emitters[key] : undefined;
-    if (!emitter) return;
-    const from = lines.length;
-    emitter();
-    for (let i = from; i < lines.length; i++) lines[i] = lines[i].replace(/[\r\n]+/g, ' ');
-  };
+  const runEmitter = (key: string) => { pushAll(lines, keyLines(metadata, key) ?? []); };
   const emit = (key: string) => {
     if (emitted.has(key)) return;
     markEmitted(key);
@@ -1453,6 +1504,19 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   for (const item of layout ?? []) {
     if (typeof item === 'string') {
       emit(item);
+      continue;
+    }
+    if ('as' in item) {
+      if (!READ_KEYS.has(item.as) || emitted.has(item.as)) continue;
+      const written = item.text.split('\n');
+      const now = keyLines(metadata, item.as);
+      markEmitted(item.as);
+      if (item.implied && !now?.length || now?.join('\n') === keyLines(readFrontmatterLines(written, []).metadata, item.as)?.join('\n')) pushAll(lines, written);
+      else {
+        // With the comments before it
+        const start = written.findIndex(line => !isBlankLine(line) && line[0] !== '#');
+        pushAll(lines, [...written.slice(0, start), ...now ?? []]);
+      }
       continue;
     }
     // A key held as written, which import writes in place of its value
