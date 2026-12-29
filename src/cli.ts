@@ -10,7 +10,6 @@ import { isForeignNetworkPath } from './network-path';
 import { projectFiles, workingFolder } from './project-files';
 import { cslDownloadName, downloadStyle, isCslAvailable, resolveCslCachePath } from './csl-loader';
 import { committedLater } from './git-times';
-import type { KeepsPicture } from './imported-pictures';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
  *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
@@ -26,13 +25,6 @@ export function readBibIfRegular(p: string, textOf = (bytes: Buffer): string => 
     throw err;
   }
   return stat.isFile() ? textOf(readRegularFileSync(p, MAX_BIBLIOGRAPHY_BYTES)) : undefined;
-}
-
-/** A paper's text, each line end as markdown-it reads it, as \n, and without
- *  a byte order mark, as VS Code opens it, which would hide frontmatter or a
- *  heading at the start */
-function readPaperText(file: string): string {
-  return normalizeNewlines(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 }
 
 function isSymlinkSync(p: string): boolean {
@@ -575,7 +567,7 @@ async function locatedWarnings(markdown: string, inputPath: string, resolver: im
 async function runCheckValues(options: CliOptions) {
   const docxPath = options.checkPath!;
   if (!fs.existsSync(docxPath)) throw new Error('File not found: ' + docxPath);
-  const markdown = readPaperText(options.inputPath);
+  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
   const docx = new Uint8Array(readRegularFileSync(docxPath, MAX_DOCX_BYTES));
   const name = path.basename(docxPath);
   const { checkDocxValues } = await import('./value-staleness');
@@ -607,7 +599,7 @@ async function runCheckValues(options: CliOptions) {
  *  includes in its place (see resolvedPaper),
  *  beside it as name.resolved.md unless --output says */
 async function runResolvedMarkdown(options: CliOptions) {
-  const markdown = readPaperText(options.inputPath);
+  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
   const outPath = options.outputPath ?? path.join(path.dirname(options.inputPath), path.basename(options.inputPath, path.extname(options.inputPath)) + '.resolved.md');
   // The input's real path, as a link to it or through it would write it
   const real = (file: string) => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
@@ -653,7 +645,9 @@ async function runWordCount(options: CliOptions, isDocx: boolean) {
       readFile: file => { const text = files.get(file); return text === undefined ? null : new TextEncoder().encode(text); },
     };
   } else {
-    markdown = readPaperText(options.inputPath);
+    // Without a byte order mark, as VS Code opens it, which would hide
+    // frontmatter or a heading at the start
+    markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8').replace(/^\uFEFF/, ''));
   }
   const counts = sectionWordCounts(markdown, path.resolve(options.inputPath), resolver);
   for (const line of wordCountLines(counts)) console.log(line);
@@ -676,17 +670,15 @@ async function runDocxToMd(options: CliOptions) {
   // Not through a symlink, which writeOutputFile replaces with a regular
   // file: merged into it, the text of whatever the link leads to would be
   // copied, verbatim, into the folder the .docx came in
-  const existingBibtex = () => isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
-  const sections = markdownFileOutput(mdPath);
-  const convert = (docx: Uint8Array, intoPaper?: { credits: boolean; keepsPicture: KeepsPicture; bibtex?: string }) => convertDocx(docx, options.citationKeyFormat, {
+  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
+  const sections = markdownFileOutput(mdPath, () => options.force);
+  const result = await convertDocx(data, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
-    keepSectionNames: !!intoPaper,
-    pictures: keeps => sections.pictures(cliProject(options.roots), keeps),
-    keepsPicture: intoPaper?.keepsPicture,
+    pictures: () => sections.pictures(cliProject(options.roots)),
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
-    trackedChangeAttribution: options.trackedChangeAttribution || intoPaper?.credits,
-    existingBibtex: intoPaper ? intoPaper.bibtex : existingBibtex(),
+    trackedChangeAttribution: options.trackedChangeAttribution,
+    existingBibtex,
     ...(options.pipeTableMaxLineWidthExplicit
       ? { pipeTableMaxLineWidth: options.pipeTableMaxLineWidth }
       : { pipeTableMaxLineWidthDefault: options.pipeTableMaxLineWidth }),
@@ -694,59 +686,6 @@ async function runDocxToMd(options: CliOptions) {
       ? { gridTableMaxLineWidth: options.gridTableMaxLineWidth }
       : { gridTableMaxLineWidthDefault: options.gridTableMaxLineWidth }),
   });
-  const { importIntoPaper, linkedBibliographyWarning, readPaperFile, writePaperFiles } = await import('./import-into-paper');
-  const { committedText } = await import('./git-times');
-  const paperPath = path.resolve(mdPath), folder = path.dirname(paperPath), paperText = readPaperFile(paperPath);
-  // The one the paper cites from, which may not be the one beside it
-  const { bibtex: paperBibtex, path: paperBib = path.resolve(bibPath) } = paperText === undefined ? {} : paperBibliography(options, paperText, paperPath);
-  const into = paperText === undefined ? undefined : await importIntoPaper(data, {
-    path: paperPath,
-    read: readPaperFile,
-    committed: id => committedText(folder, id),
-    toWord: async (paper, texts, bibtex, pictures) => {
-      const { convertMdToDocx } = await import('./md-to-docx');
-      const files = await valuesResolver(options, paper, paperPath, true);
-      const { docx } = await convertMdToDocx(paper, {
-        ...paperBibliography(options, paper, paperPath), bibtex, pictures, strictValues: 'never',
-        cslCacheDir: options.cslCacheDir, sourceDir: folder, documentPath: paperPath,
-        embedResolver: { ...files, readFile: (file, ...limits) => { const text = texts.get(file); return text === undefined ? files.readFile(file, ...limits) : new TextEncoder().encode(text); } },
-      });
-      return docx;
-    },
-    fromWord: (docx, credits, keepsPicture) => convert(docx, { credits, keepsPicture, bibtex: paperBibtex }),
-    sections: async paper => {
-      const { markdownSectionsOf } = await import('./embed-preprocess');
-      return markdownSectionsOf(paper, paperPath, await valuesResolver(options, paper, paperPath, true)).sections;
-    },
-    bibtex: paperBibtex,
-    available: sections.available,
-  }).catch(error => {
-    throw new Error((error instanceof Error ? error.message : error) + '\nNothing was written. Fix that and import again, or import to another name with --output.', { cause: error });
-  });
-  if (into) {
-    const { result, changed, created, works } = into;
-    let bibtex: string | undefined;
-    if (works !== undefined) {
-      if (assertWritableOutput(paperBib)?.isSymbolicLink()) into.warnings.push(linkedBibliographyWarning(paperBib, path.basename(options.inputPath), works));
-      else {
-        const { mergeBibtex } = await import('./bibtex-parser');
-        const now = readBibIfRegular(paperBib, bytes => bibliographyTextToMerge(bytes, paperBib));
-        bibtex = mergeBibtex(now ?? '', works);
-      }
-    }
-    const written = await sections.write(created, result.images, () => writePaperFiles(folder, changed));
-    for (const file of [...[...changed.keys()].map(file => path.resolve(folder, file)), ...written]) console.log(file);
-    if (bibtex !== undefined) {
-      writeOutputFile(paperBib, bibtex);
-      console.log(paperBib);
-    }
-    if (!changed.size && !written.length && works === undefined && !into.warnings.length) console.error('Import found nothing in ' + path.basename(options.inputPath) + ' to change in the paper.');
-    for (const warning of [...into.warnings, ...result.warnings]) console.error(`Warning: ${warning}`);
-    const { warning } = await staleWarning(options, data, readPaperFile(paperPath) ?? result.markdown, mdPath, path.basename(options.inputPath));
-    if (warning) console.error(`Warning: ${warning}`);
-    return;
-  }
-  const result = await convert(data);
   // Both checked before either is written, so a .bib refused after the
   // .md is written leaves no .md without it
   assertWritableOutput(mdPath);
@@ -820,16 +759,18 @@ function styleDownloadHint(style: string, error: unknown, cacheDir: string): str
     + '  manuscript-markdown --install-csl ' + name + cache;
 }
 
-/** The bibliography export reads for `markdown`, the paper at `inputPath`,
- *  and the path of its file */
-function paperBibliography(options: CliOptions, markdown: string, inputPath: string): { bibtex?: string; bibliographyFallback?: string | null; path?: string } {
+async function runMdToDocx(options: CliOptions) {
+  const { convertMdToDocx } = await import('./md-to-docx');
+  // Each line end as markdown-it reads it, as \n, as export reads the file,
+  // so its frontmatter names the bibliography here too
+  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+
   // Resolve bib file: --bib flag > frontmatter bibliography > auto-detect {base}.bib
   let bibtex: string | undefined;
   let bibliographyFallback: string | null | undefined;
-  let found: string | undefined;
-  const mdDir = path.dirname(inputPath);
-  const inputExt = path.extname(inputPath);
-  const inputBase = path.basename(inputPath, inputExt);
+  const mdDir = path.dirname(options.inputPath);
+  const inputExt = path.extname(options.inputPath);
+  const inputBase = path.basename(options.inputPath, inputExt);
   const defaultBibPath = path.join(mdDir, inputBase + '.bib');
 
   if (options.bibPath) {
@@ -841,7 +782,6 @@ function paperBibliography(options: CliOptions, markdown: string, inputPath: str
       throw new Error(`BibTeX file not found: ${options.bibPath}`);
     }
     bibtex = explicit;
-    found = options.bibPath;
   } else {
     const { metadata } = parseFrontmatter(markdown);
     if (metadata.bibliography) {
@@ -854,10 +794,11 @@ function paperBibliography(options: CliOptions, markdown: string, inputPath: str
       } else {
         candidates.push(path.join(mdDir, bibFile));
       }
+      let found = false;
       for (const c of candidates) {
         bibtex = readBibIfRegular(c);
         if (bibtex !== undefined) {
-          found = c;
+          found = true;
           break;
         }
       }
@@ -870,15 +811,6 @@ function paperBibliography(options: CliOptions, markdown: string, inputPath: str
       bibtex = readBibIfRegular(defaultBibPath);
     }
   }
-  return { bibtex, bibliographyFallback, path: bibtex === undefined ? undefined : found ?? defaultBibPath };
-}
-
-async function runMdToDocx(options: CliOptions) {
-  const { convertMdToDocx } = await import('./md-to-docx');
-  // As export reads it, so its frontmatter names the bibliography here too
-  const markdown = readPaperText(options.inputPath);
-
-  const { bibtex, bibliographyFallback } = paperBibliography(options, markdown, options.inputPath);
 
   // Read template: explicit --template, or auto-reuse the existing .docx
   // export would write. A PDF lays out the .docx Export to Word writes, so

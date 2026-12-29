@@ -2,9 +2,7 @@
 // picture's file, and is untrusted, so its name alone decides nothing: the
 // Markdown, whose files the preview shows and export copies into a .docx
 // that may go back to its sender, names a file only where that file holds
-// the picture already, or import writes it there, or the author's own text
-// names it (see KeepsPicture).
-import { createHash } from 'crypto';
+// the picture already, or import writes it there.
 import { existsSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
@@ -27,17 +25,6 @@ export interface PlacedPicture {
  *  which the document names `name`. Each picture is written once at most,
  *  however many names it has. */
 export type PlacePicture = (name: string, media: string, data: Uint8Array) => PlacedPicture;
-
-/** Which picture is at a path, for import to tell whether the .docx still has
- *  the one export put there. Word's file lists these. */
-export function pictureId(path: string, data: Uint8Array): string {
-  return createHash('sha1').update(posix.normalize(path.replace(/\\/g, '/')) + '\0').update(data).digest('hex').slice(0, 16);
-}
-
-/** Whether the Markdown names `path` as the document does, and nothing is
- *  written, though `data`, the picture the document gives that name, isn't
- *  the file's there, or there's no file, if not `isThere` */
-export type KeepsPicture = (path: string, data: Uint8Array, isThere: boolean) => boolean;
 
 /** Whether nothing is at a path in the output folder (true), something is
  *  (false), or it's no place to write ('blocked'), as past a link */
@@ -72,18 +59,18 @@ export interface ImportedPictures {
 }
 
 /** The pictures of one import, whose Markdown is `parent`. */
-export function importedPictures(parent: string, free: PathFree, project: ProjectFiles, keeps?: KeepsPicture): ImportedPictures {
+export function importedPictures(parent: string, free: PathFree, project: ProjectFiles): ImportedPictures {
   // Word gives paths from the paper's folder, even for a section. Before
   // checking whether a file is there, ask whether the paper may show it.
   const inProject = (file: string) => !isForeignNetworkPath(file, parent) && project.has(file, parent);
   return {
-    place: placePictures(parent, free, inProject, keeps),
+    place: placePictures(parent, free, inProject),
     warnings: pictureWarnings,
     unembedded: images => unembeddedWarnings(dirname(parent), images, inProject),
   };
 }
 
-function placePictures(parent: string, free: PathFree, inProject: (file: string) => boolean, keeps?: KeepsPicture): PlacePicture {
+function placePictures(parent: string, free: PathFree, inProject: (file: string) => boolean): PlacePicture {
   const root = dirname(parent);
   const folder = basename(parent).replace(/\.md$/i, '');
   const planned = new Map<string, string>(); // the media at each path import writes
@@ -131,7 +118,6 @@ function placePictures(parent: string, free: PathFree, inProject: (file: string)
       if (holder === media) return { path: saved.get(media)! };
       const state = holder === undefined ? there(path, media, data) : 'differs';
       if (state === 'same' && hasImageSignature(data)) return { path: written };
-      if (holder === undefined && (state === 'differs' || state === 'missing') && keeps?.(path, data, state === 'differs')) return { path: written };
       // Where it was, in the paper's folder. Not in a folder named as a
       // file is, which import may be about to write.
       if (state === 'missing' && !saved.has(media) && !isAbsolute(path) && !path.startsWith('../') && extensionOf(path) === extension

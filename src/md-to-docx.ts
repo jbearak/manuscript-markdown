@@ -22,11 +22,10 @@ import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
-import { pictureId } from './imported-pictures';
 import { pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { imageFileOf, readImageFile } from './paper-images';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, sourceId, type MarkdownEmbeds } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
 import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -546,11 +545,8 @@ export interface MdToDocxOptions {
   /** Maximum .dta file size in bytes (default 10 MB). */
   maxDtaFileSize?: number;
   /** Stop, throwing, at any value's warning, as frontmatter
-   *  `value-strict: true` does (the CLI's --strict), or never, even with
-   *  that, for an export no one sees */
-  strictValues?: boolean | 'never';
-  /** The pictures to use in place of the files' at these absolute paths */
-  pictures?: ReadonlyMap<string, Uint8Array>;
+   *  `value-strict: true` does (the CLI's --strict) */
+  strictValues?: boolean;
   /** What the export writes, by default the .docx. For a PDF, the .docx is
    *  only laid out, so it isn't compressed, and lacks its `latePictures`. For
    *  a web page, which takes this export's warnings and `entries`, there is
@@ -649,7 +645,6 @@ export interface DocxGenState {
   imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
   imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
-  pictures?: Map<string, string>; // the media path of each file's picture, by its path in the text
   latePictures?: Map<string, () => Uint8Array>; // see MdToDocxResult; undefined where Word opens the .docx, which then holds them all
   imageBytesLeft: number; // of MAX_DOCUMENT_IMAGE_BYTES, which the image files read take
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
@@ -2205,7 +2200,7 @@ function imageMedia(src: string, state: DocxGenState, options: MdToDocxOptions |
   if (failed !== undefined) return failed;
   // All within the document's MAX_DOCUMENT_IMAGE_BYTES: a document can name
   // one large file by many paths, as symlinks, each read and held
-  const fileData = options?.pictures?.get(absPath) ?? readImageFile(src, absPath, state.imageBytesLeft);
+  const fileData = readImageFile(src, absPath, state.imageBytesLeft);
   if (typeof fileData === 'string') {
     state.imageFailures.set(absPath, fileData);
     return fileData;
@@ -2254,7 +2249,6 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     return generateUnembeddedImageRun(run, state, deleted);
   }
   const { absPath, mediaPath, ext } = media;
-  (state.pictures ??= new Map()).set(src, mediaPath);
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
   const imgRelMap = state.inNoteBody ? state.noteImageRelationships : state.imageRelationships;
@@ -6278,8 +6272,6 @@ export async function convertMdToDocx(
       customProps.push({ name: 'MANUSCRIPT_DEFAULT_TABLE_COL_WIDTHS', value: defaultColWidthsStr! });
     }
     pushAll(customProps, embedDirectiveProps(state.embedDirectiveMap));
-    customProps.push({ name: 'MANUSCRIPT_SOURCE_1', value: sourceId(normalized) });
-    if (format === 'docx') pushAll(customProps, chunkCustomProps('MANUSCRIPT_PICTURES_', [...state.pictures ?? []].map(([src, media]) => pictureId(src, state.imageBinaries.get(media)!)).join(' ')));
     if (manuscript) {
       // Word contains only referenced notes. An unused definition has
       // neither boundaries to restore nor a claim on a new Word note.
@@ -6464,7 +6456,7 @@ export async function convertMdToDocx(
   }
   // Nothing written where a value has a warning under value-strict: the
   // files' own and each use's, as the editor shows them
-  if (options?.strictValues !== 'never' && (options?.strictValues || values.strict)) {
+  if (options?.strictValues || values.strict) {
     const problems = [...new Set([...values.warnings, ...(state.valueProblems ?? [])])];
     if (problems.length) throw new ValueStrictError(problems);
   }

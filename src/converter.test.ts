@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
-import { stringCalls, withoutHiddenStarts, withoutSourceId } from './test-helpers';
+import { stringCalls, withoutHiddenStarts } from './test-helpers';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
@@ -4797,7 +4797,7 @@ describe('HTML comment blank line round-trip', () => {
       const xml = (await zip.file('word/document.xml')!.async('string')).replace(/ w:rsid\w*="[^"]*"/g, '');
       return [...xml.matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)].map(p => (/<w:pPr>[\s\S]*?<\/w:pPr>/.exec(p[0])?.[0] ?? '')
         + [...p[0].matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map(t => t[1]).join(''))
-        .concat(withoutSourceId(await zip.file('docProps/custom.xml')?.async('string')) ?? '');
+        .concat(await zip.file('docProps/custom.xml')?.async('string') ?? '');
     };
     const first = (await convertMdToDocx(md)).docx;
     const once = (await convertDocx(first)).markdown;
@@ -20382,15 +20382,6 @@ describe('extractBibliographyPath', () => {
     expect(await extractBibliographyPath(docx)).toBe('../correspondence.bib');
   });
 
-  test('convertDocx falls back to preferred bibliography path when DOCX has none stored', async () => {
-    const md = 'Text [@key1].';
-    const bib = '@article{key1,\n  author = {A},\n  year = {2020},\n}';
-    const { docx } = await convertMdToDocx(md, { bibtex: bib });
-    const result = await convertDocx(docx, 'authorYearTitle', {
-      preferredBibliographyPath: '../correspondence.bib',
-    });
-    expect(result.markdown).toContain('bibliography: ../correspondence.bib');
-  });
 });
 
 describe('convertDocx existingBibtex (post-processing merge)', () => {
@@ -20966,7 +20957,7 @@ describe('A section at the end of the document', () => {
     const xml = await documentXml(docx);
     const withoutRsids = (text: string) => text.replace(/ w:rsid\w*="[0-9A-F]+"/g, '');
     expect(withoutRsids(xml)).toBe(withoutRsids(await documentXml(reference)));
-    const custom = async (docx: Uint8Array) => withoutSourceId(await (await JSZip.loadAsync(docx)).file('docProps/custom.xml')?.async('string'));
+    const custom = async (docx: Uint8Array) => (await JSZip.loadAsync(docx)).file('docProps/custom.xml')?.async('string');
     expect(await custom(docx)).toBe(await custom(reference));
     expect(xml.slice(xml.lastIndexOf('<w:sectPr')).includes('w:orient="landscape"')).toBe(landscape);
     const md1 = (await convertDocx(docx)).markdown;

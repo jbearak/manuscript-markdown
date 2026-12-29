@@ -19,7 +19,7 @@ import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
-import { pictureId, type ImportedPictures, type KeepsPicture, type PlacedPicture, type PlacePicture, type UnembeddedImages } from './imported-pictures';
+import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, pastedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
@@ -2420,9 +2420,6 @@ export interface ConvertResult {
   markdown: string;
   /** Included Markdown sections by relative path from the parent .md. */
   markdownFiles?: Map<string, string>;
-  /** What the paper's files held as they were exported, where it's known: the
-   *  paper's ID (see sourceId), and its sections' by their paths */
-  sources?: { paper: string; sections: ReadonlyMap<string, string> };
   bibtex: string;
   zoteroPrefs?: ZoteroDocPrefs;
   zoteroBiblData?: ZoteroBiblData;
@@ -23643,17 +23640,10 @@ function styleBlockSentinels(docContent: ContentItem[], edges: Record<string, nu
 }
 
 
-type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable;
-  /** Give each section the name it has, though there's a file of that name,
-   *  whose text the caller takes care of (see import-into-paper.ts) */
-  keepSectionNames?: boolean;
+type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; markdownFileAvailable?: MarkdownFileAvailable;
   /** The files import puts the pictures in (see imported-pictures.ts). Then
    *  the result's images are the ones to write. */
-  pictures?: (keeps?: KeepsPicture) => ImportedPictures;
-  /** Whether the author's own text names the picture at this path, where the
-   *  file differs from `data`, the one export put there, which the document
-   *  still has. Then it's newer, as after a run of the analysis, and stays. */
-  keepsPicture?: KeepsPicture;
+  pictures?: () => ImportedPictures;
   /** Write each tracked change's author and time after it, {@Name (date)} */
   trackedChangeAttribution?: boolean };
 
@@ -23671,9 +23661,7 @@ async function convertDocxWith(
   options: ConvertDocxOptions | undefined,
 ): Promise<ConvertResult> {
   const zip = await loadZip(data);
-  const { keepsPicture } = options ?? {};
-  const exportedPictures = new Set(keepsPicture && (await extractChunkedCustomProp(zip, 'MANUSCRIPT_PICTURES_'))?.split(' '));
-  const pictures = options?.pictures?.(keepsPicture && ((path, data, isThere) => exportedPictures.has(pictureId(path, data)) && keepsPicture(path, data, isThere)));
+  const pictures = options?.pictures?.();
   const storedHtmlWarnings: string[] = [];
   // Credits are written in the paper's timezone, which an equation's
   // change needs as the document is read
@@ -23739,7 +23727,6 @@ async function convertDocxWith(
     storedListBlankLines,
     embedDirectiveMapping,
     markdownEmbeds,
-    source,
     defaultTableDigits,
     defaultTableDecimalMark,
     defaultTableDigitGrouping,
@@ -23804,7 +23791,6 @@ async function convertDocxWith(
     storedListBlankLines: extractListBlankLines(zip),
     embedDirectiveMapping: extractEmbedDirectiveMapping(zip),
     markdownEmbeds: extractChunkedCustomProp(zip, 'MANUSCRIPT_MARKDOWN_EMBEDS_'),
-    source: extractChunkedCustomProp(zip, 'MANUSCRIPT_SOURCE_'),
     defaultTableDigits: extractDefaultTableDigits(zip),
     defaultTableDecimalMark: extractDefaultTableDecimalMark(zip),
     defaultTableDigitGrouping: extractDefaultTableDigitGrouping(zip),
@@ -24218,7 +24204,7 @@ async function convertDocxWith(
     htmlValues = valuesInHtml.size;
     return restoreValueFields(restoreCrossRefs(written, crossRefPlaceholders), valuesWritten);
   };
-  const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption, options?.keepSectionNames);
+  const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
   const asText = valuesAsText.size + htmlValues;
   if (asText > 0) valueWarnings.push(asText === 1 ? '1 value came back from Word as text, not as a shortcode, so the next analysis won\'t change it.'
@@ -24248,8 +24234,6 @@ async function convertDocxWith(
   }
   if (storedBibliographyPath) {
     fm.bibliography = storedBibliographyPath;
-  } else if (options?.preferredBibliographyPath) {
-    fm.bibliography = options.preferredBibliographyPath;
   }
   // Note: timezone comes only from the stored settings, to avoid injecting
   // fields that weren't in the original. Without one, import writes comment
@@ -24466,7 +24450,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  return { markdown, markdownFiles: restored?.markdownFiles, sources: source && /^[0-9a-f]{40}$/.test(source) ? { paper: source, sections: restored?.sources ?? new Map() } : undefined, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...bibWarnings, ...pictureWarnings, ...fieldWarnings, ...storedHtmlWarnings, ...tableHtmlWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...bibWarnings, ...pictureWarnings, ...fieldWarnings, ...storedHtmlWarnings, ...tableHtmlWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],

@@ -107,13 +107,6 @@ function ask(pairs: readonly Pair[]): (boolean | undefined)[] {
   });
 }
 
-/** The text of the file with this ID in the repository `dir` is in, if any,
- *  as any commit has it */
-export function committedText(dir: string, id: string): string | undefined {
-  isOver = false;
-  return git(dir, ['cat-file', 'blob', id], { maxBuffer: 64 * 1024 * 1024 });
-}
-
 function unchangedAlone(file: string): boolean {
   const { dir, spec } = alone(file);
   // Tracked, as ls-files names it, and unchanged, as status lists nothing

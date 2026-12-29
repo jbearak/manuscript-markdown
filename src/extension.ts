@@ -22,9 +22,7 @@ import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
-import { mergeBibtex } from './bibtex-parser';
-import type { KeepsPicture } from './imported-pictures';
-import { convertMdToDocx, type MdToDocxOptions } from './md-to-docx';
+import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
 import { FROM_EXTENSIONS, MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
 import { paperRdsFiles } from './value-sections';
@@ -33,20 +31,19 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
-import { MARKDOWN_FILE_RE, markdownSectionsOf, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
 import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
 import { NamedFiles } from './named-files';
 import { ADD_TO_WORKSPACE, localFolders, projectFiles } from './project-files';
 import { markdownFileOutput } from './markdown-embed-import';
-import { importIntoPaper, linkedBibliographyWarning, readPaperFile, writePaperFiles } from './import-into-paper';
-import { committedText } from './git-times';
 import { BUNDLED_STYLE_LABELS, DownloadTimeoutError, forgetStyleFiles } from './csl-loader';
 import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
 import {
 	getOutputBasePath,
 	getOutputConflictMessage,
+	getReplacedSectionsMessage,
 	getOutputConflictScenario,
 	isSymlink,
 	getSymlinkConflictMessage,
@@ -68,7 +65,6 @@ import {
 	resolveBibliographyWritePathForOutput,
 	resolveDocumentBibliography,
 	resolveDocumentBibliographyPath,
-	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
 	bibliographyTextToMerge,
@@ -857,92 +853,41 @@ export function activate(context: vscode.ExtensionContext) {
 				const gridTableMaxLineWidth = config.get<number>('gridTableMaxLineWidth', 120);
 				const basePath = uri.fsPath.replace(/\.docx$/i, '');
 				const existingMdUri = vscode.Uri.file(basePath + '.md');
-				let preferredBibliographyPath: string | undefined;
 				let existingBibtex: string | undefined;
 				// Where existingBibtex was read, for the check before writing
 				let existingBibPath: string | undefined;
-				// A regular file, as the .md beside a .docx can be a FIFO or
-				// /dev/zero, whose read never ends
-				if (await regularFileExists(existingMdUri.fsPath)) {
-					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity);
-					const { metadata } = parseFrontmatter(existingMarkdown);
-					if (metadata.bibliography) {
-						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
-						if (resolved !== undefined) {
-							preferredBibliographyPath = metadata.bibliography;
-							existingBibtex = resolved.text;
-							existingBibPath = resolved.path;
-						}
-					}
-				}
-				if (!existingBibtex) {
-					// Read existing .bib before conversion so Layer 3 can preserve
-					// uncited entries and original ordering. This happens before the
-					// conflict dialog, but the cost is a single file read and the
-					// .bib content is needed to produce the best conversion result.
-					const existingBibUri = vscode.Uri.file(basePath + '.bib');
-					if (await regularFileExists(existingBibUri.fsPath)) {
-						existingBibtex = readBibliographyToMerge(existingBibUri.fsPath);
-						existingBibPath = existingBibUri.fsPath;
-					}
+				// Read the .bib before conversion so Layer 3 can preserve
+				// uncited entries and original ordering. This happens before the
+				// conflict dialog, but the cost is a single file read and the
+				// .bib content is needed to produce the best conversion result.
+				// The .md beside the .docx is never read: a conversion takes the
+				// paper from the Word file alone, which names its .bib too.
+				const siblingBibUri = vscode.Uri.file(basePath + '.bib');
+				if (await regularFileExists(siblingBibUri.fsPath)) {
+					existingBibtex = readBibliographyToMerge(siblingBibUri.fsPath);
+					existingBibPath = siblingBibUri.fsPath;
 				}
 				let mdUri = existingMdUri;
-				let sections = markdownFileOutput(mdUri.fsPath);
-				const convert = (bibtex: string | undefined, docx: Uint8Array = data, paper?: { credits: boolean; keepsPicture: KeepsPicture }) => convertDocx(docx, format, {
+				const mdExists = await fileExists(mdUri);
+				// Its sections' files are replaced with the paper, if the user agrees
+				let sections = markdownFileOutput(mdUri.fsPath, () => mdExists);
+				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
 					markdownFileAvailable: sections.available,
-					keepSectionNames: !!paper,
-					pictures: keeps => sections.pictures(project, keeps),
-					keepsPicture: paper?.keepsPicture,
+					pictures: () => sections.pictures(project),
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
-					trackedChangeAttribution: trackedChangeAttribution || paper?.credits,
+					trackedChangeAttribution,
 					existingBibtex: bibtex,
-					preferredBibliographyPath,
 					pipeTableMaxLineWidthDefault: pipeTableMaxLineWidth,
 					gridTableMaxLineWidthDefault: gridTableMaxLineWidth,
 				});
 				let result = await convert(existingBibtex);
-				// The paper it was exported from, with the edits made in Word
-				let failure: string | undefined;
-				let into = result.sources && await importIntoPaper(data, {
-					path: existingMdUri.fsPath,
-					read: file => hasUnsavedEdits(file) ? undefined : readPaperFile(file),
-					committed: id => committedText(path.dirname(existingMdUri.fsPath), id),
-					toWord: (paper, texts, bibtex, pictures) => paperToWord(existingMdUri.fsPath, paper, texts, { bibtex, pictures }),
-					fromWord: (docx, credits, keepsPicture) => convert(existingBibtex, docx, { credits, keepsPicture }),
-					sections: async paper => markdownSectionsOf(paper, existingMdUri.fsPath, embedResolver).sections,
-					bibtex: existingBibtex,
-					available: sections.available,
-				}).catch(error => {
-					failure = error instanceof Error ? error.message : String(error);
-					return undefined;
-				});
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
 				let bibUri = resultMetadata.bibliography
 					? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 					: vscode.Uri.file(basePath + '.bib');
-				// A paper's own is the one it cites from
-				const paperBibUri = into && existingBibPath !== undefined ? vscode.Uri.file(existingBibPath) : bibUri;
-				if (into) bibUri = paperBibUri;
-				if (into?.works !== undefined && await isSymlink(bibUri.fsPath)) {
-					into.warnings.push(linkedBibliographyWarning(path.basename(bibUri.fsPath), path.basename(uri.fsPath), into.works));
-					into.works = undefined;
-				}
-				if (into && !into.changed.size && !into.created.size && into.works === undefined && !into.result.images?.size) {
-					const doc = await vscode.workspace.openTextDocument(existingMdUri);
-					await vscode.window.showTextDocument(doc);
-					const warnings = [...into.warnings, ...into.result.warnings];
-					if (warnings.length) vscode.window.showWarningMessage(warnings.join(' '));
-					if (!into.warnings.length) vscode.window.showInformationMessage('Import found nothing in "' + path.basename(uri.fsPath) + '" to change in the paper.');
-					return;
-				}
-				if (into?.works !== undefined && hasUnsavedEdits(bibUri.fsPath)) {
-					vscode.window.showErrorMessage('"' + path.basename(bibUri.fsPath) + '" has unsaved edits, and "' + path.basename(uri.fsPath) + '" cites works it lacks. Save it and import again.');
-					return;
-				}
-				let hasBibtex = into ? into.works !== undefined : Boolean(result.bibtex);
+				const hasBibtex = Boolean(result.bibtex);
 				if (hasBibtex && !await confirmBibliographyTarget(bibUri, mdUri)) { return; }
-				const mdExists = await fileExists(mdUri);
 				const bibExists = hasBibtex ? await fileExists(bibUri) : false;
 				const mdIsSymlink = await isSymlink(mdUri.fsPath);
 				const bibIsSymlink = hasBibtex ? await isSymlink(bibUri.fsPath) : false;
@@ -952,39 +897,25 @@ export function activate(context: vscode.ExtensionContext) {
 
 				let unlinkBeforeWrite = false;
 				let writeThrough = false;
+				let replaced = [...result.markdownFiles?.keys() ?? []].filter(file => sections.available(file) === 'replaces');
 				if (conflictScenario) {
 					const hasSymlink = mdIsSymlink || bibIsSymlink;
 
 					let choice: string | undefined;
-					if (failure !== undefined) {
-						// Nor may the paper be replaced, with the author's edits since
-						choice = await vscode.window.showWarningMessage(
-							failure + '\n\nYou can still import "' + path.basename(uri.fsPath) + '" as a new paper, by another name.',
-							{ modal: true },
-							'New Name'
-						);
-					} else if (hasSymlink) {
+					if (hasSymlink) {
 						const symlinkFiles: ('md' | 'bib')[] = [];
 						if (mdIsSymlink) symlinkFiles.push('md');
 						if (bibIsSymlink) symlinkFiles.push('bib');
 						choice = await vscode.window.showWarningMessage(
-							getSymlinkConflictMessage(basePath, conflictScenario, symlinkFiles, bibUri.fsPath),
+							getSymlinkConflictMessage(basePath, conflictScenario, symlinkFiles, bibUri.fsPath) + getReplacedSectionsMessage(replaced),
 							{ modal: true },
 							'Replace Target',
 							'Replace Symlink',
 							'New Name'
 						);
-					} else if (into) {
-						const files = [...into.changed.keys(), ...into.created.keys(), ...(into.result.images?.keys() ?? []), ...(hasBibtex ? [path.basename(bibUri.fsPath)] : [])];
-						choice = await vscode.window.showWarningMessage(
-							'Put the edits from "' + path.basename(uri.fsPath) + '" in the paper it was exported from? This writes ' + (files.length > 6 ? files.length + ' files' : files.join(', ')) + '.',
-							{ modal: true },
-							'Update Paper',
-							'New Name'
-						);
 					} else {
 						choice = await vscode.window.showWarningMessage(
-							getOutputConflictMessage(basePath, conflictScenario, bibUri.fsPath),
+							getOutputConflictMessage(basePath, conflictScenario, bibUri.fsPath) + getReplacedSectionsMessage(replaced),
 							{ modal: true },
 							'Replace',
 							'New Name'
@@ -996,10 +927,8 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 
 					if (choice === 'New Name') {
-						into = undefined;
-						hasBibtex = Boolean(result.bibtex);
 						const selectedUri = await vscode.window.showSaveDialog({
-							defaultUri: failure === undefined ? mdUri : vscode.Uri.file(basePath + '.imported.md'),
+							defaultUri: mdUri,
 							filters: { 'Markdown': ['md'] },
 							saveLabel: 'Choose output file name'
 						});
@@ -1008,11 +937,8 @@ export function activate(context: vscode.ExtensionContext) {
 						}
 
 						const selectedBasePath = getOutputBasePath(selectedUri.fsPath);
+						replaced = [];
 						mdUri = vscode.Uri.file(selectedBasePath + '.md');
-						if (failure !== undefined && await canonicalPath(mdUri.fsPath) === await canonicalPath(existingMdUri.fsPath)) {
-							vscode.window.showErrorMessage('Nothing was imported, as "' + path.basename(mdUri.fsPath) + '" is the paper itself. Import again and choose another name.');
-							return;
-						}
 						bibUri = resultMetadata.bibliography
 							? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 							: vscode.Uri.file(selectedBasePath + '.bib');
@@ -1046,7 +972,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 				// A different parent can free a path that forced an inline
 				// import, and files may have appeared while the dialog was open.
-				sections = markdownFileOutput(mdUri.fsPath);
+				sections = markdownFileOutput(mdUri.fsPath, file => replaced.includes(file));
 				if (writeThrough && (result.markdownFiles || result.images)) {
 					for (const [target, isLink] of targets) {
 						if (isLink) await sections.reserveLinkTarget(target.fsPath);
@@ -1054,7 +980,7 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 				// Merged into the file that's written, where the .docx names
 				// another than the one read
-				const mergesAnother = !into && Boolean(result.bibtex) && await regularFileExists(bibUri.fsPath)
+				const mergesAnother = Boolean(result.bibtex) && await regularFileExists(bibUri.fsPath)
 					&& (existingBibPath === undefined || await canonicalPath(existingBibPath) !== await canonicalPath(bibUri.fsPath));
 				if (mergesAnother) {
 					existingBibPath = bibUri.fsPath;
@@ -1062,30 +988,18 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 				// Converted again without the bibliography read, where it came from
 				// outside the folder and the workspace and isn't the file written
-				if (!into && existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
+				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
 					existingBibPath,
 					bibUri.fsPath,
 					unlinkBeforeWrite && bibIsSymlink,
 					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
 				)) {
 					result = await convert(undefined);
-				} else if (mergesAnother || !into && (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images)))) {
+				} else if (mergesAnother || mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images))) {
 					result = await convert(existingBibtex);
 				}
 
-				const { changed } = into ?? {};
-				const paperFolder = path.dirname(mdUri.fsPath);
-				// Typed since they were read
-				const unsaved = into && [...into.changed.keys()].map(file => path.resolve(paperFolder, file)).concat(hasBibtex ? bibUri.fsPath : []).find(hasUnsavedEdits);
-				if (unsaved) {
-					vscode.window.showErrorMessage('"' + path.basename(unsaved) + '" has unsaved edits, so nothing was imported. Save it and import again.');
-					return;
-				}
-				await sections.write(into ? into.created : result.markdownFiles, (into?.result ?? result).images, async () => {
-					if (changed) {
-						writePaperFiles(paperFolder, changed);
-						return;
-					}
+				await sections.write(result.markdownFiles, result.images, async () => {
 					if (unlinkBeforeWrite) {
 						// Replace only the links the dialog named. A second
 						// conversion may have left no bibliography to write.
@@ -1100,10 +1014,6 @@ export function activate(context: vscode.ExtensionContext) {
 						await vscode.workspace.fs.writeFile(mdUri, mdData);
 					}
 				});
-				if (into) {
-					const own = into.works !== undefined && await regularFileExists(bibUri.fsPath) ? readBibliographyToMerge(bibUri.fsPath) : '';
-					result = { ...into.result, bibtex: into.works === undefined ? '' : mergeBibtex(own, into.works), markdown: readPaperFile(mdUri.fsPath) ?? into.result.markdown, warnings: [...into.warnings, ...into.result.warnings] };
-				}
 				if (result.bibtex) {
 					const bibData = new TextEncoder().encode(result.bibtex);
 					if (writeThrough) {
@@ -1768,17 +1678,6 @@ function workspaceRootPath(): string | undefined {
 	return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
-async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: string): Promise<{ path: string; text: string } | undefined> {
-	const resolved = await resolveExistingBibliographyPath(
-		bibliography,
-		mdDir,
-		async (candidatePath) => regularFileExists(candidatePath),
-		workspaceRootPath(),
-	);
-	if (resolved === undefined) return undefined;
-	return { path: resolved, text: readBibliographyToMerge(resolved) };
-}
-
 /** Whether the symlink at `linkPath` leads to a file inside `dir` or a
  *  workspace folder, false for one that leads nowhere */
 async function symlinkTargetInside(linkPath: string, dir: string): Promise<boolean> {
@@ -1971,12 +1870,8 @@ async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undef
 	}
 
 	const basePath = getOutputBasePath(sourceUri.fsPath);
-	return { markdown, basePath, sourceUri, ...await exportBibliography(markdown, basePath) };
-}
-
-/** The bibliography export reads for `markdown`, at `basePath` with no .md */
-async function exportBibliography(markdown: string, basePath: string): Promise<Pick<MdExportInput, 'bibtex' | 'bibliographyFallback'>> {
 	const { metadata } = parseFrontmatter(markdown);
+
 	let bibtex: string | undefined;
 	const resolved = await resolveDocumentBibliography(
 		metadata.bibliography,
@@ -1990,21 +1885,7 @@ async function exportBibliography(markdown: string, basePath: string): Promise<P
 	// Only the assembled manuscript can say whether it cites anything.
 	const bibliographyFallback = metadata.bibliography && resolved?.source !== 'configured'
 		? (resolved ? path.basename(resolved.path) : null) : undefined;
-	return { bibtex, bibliographyFallback };
-}
-
-/** Exports the paper at `file`, whose text is `markdown`, with `texts` in
- *  place of its sections', to tell what a coauthor changed (see
- *  import-into-paper.ts). So nothing is asked or downloaded for it. */
-async function paperToWord(file: string, markdown: string, texts: ReadonlyMap<string, string>, other: Pick<MdToDocxOptions, 'bibtex' | 'pictures'>): Promise<Uint8Array> {
-	if (!await rdsFilesRead(markdown, file, true)) throw new Error('Reading its .rds files was canceled.');
-	const { docx } = await convertMdToDocx(markdown, {
-		...await exportBibliography(markdown, getOutputBasePath(file)), ...other, strictValues: 'never',
-		cslCacheDir, sourceDir: path.dirname(file), documentPath: file,
-		maxDtaFileSize: vscode.workspace.getConfiguration('manuscriptMarkdown').get<number>('embedDtaMaxFileSize', 10_485_760),
-		embedResolver: { ...embedResolver, readFile: (at, ...limits) => { const text = texts.get(at); return text === undefined ? embedResolver.readFile(at, ...limits) : new TextEncoder().encode(text); } },
-	});
-	return docx;
+	return { markdown, basePath, sourceUri, bibtex, bibliographyFallback };
 }
 
 interface DocxOutputCandidate {
@@ -2284,11 +2165,6 @@ function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): st
 /** The text of a .bib file import merges into */
 function readBibliographyToMerge(fsPath: string): string {
 	return bibliographyTextToMerge(readRegularFileSync(fsPath, MAX_BIBLIOGRAPHY_BYTES), fsPath);
-}
-
-/** Whether an open file has edits that aren't on disk */
-function hasUnsavedEdits(fsPath: string): boolean {
-	return vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.fsPath === fsPath);
 }
 
 async function regularFileExists(fsPath: string): Promise<boolean> {

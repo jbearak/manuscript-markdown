@@ -24,8 +24,6 @@ Use [PDF](../converter.md#export-to-pdf) for a page proof. It shows tracked inse
 
 ## Bring back a reviewer’s copy
 
-If your paper is in a Git repository, the quickest way is to have import [put the edits in your files](research-paper.md#bringing-word-edits-back), then look through what changed. To compare the two versions by hand instead, follow these steps.
-
 1. Create an empty `review` folder inside your project. Save the returned file there as `paper-reviewed.docx`. In VS Code’s Explorer, right-click it and choose **Export to Markdown**. If there’s a conflict, choose **New Name** and use the new name throughout the steps below. **Cancel if a prompt names a bibliography outside the review folder**, even after you choose a new name. See [shared bibliographies](#shared-bibliographies) below. Read any conversion warnings.
 2. Open the newly imported Markdown file (normally `paper-reviewed.md`). If its bibliography opened alongside it, switch back to the Markdown tab.
 3. In Explorer, right-click `paper-sent.md` and choose **Select for Compare**. Right-click the newly imported file and choose **Compare with Selected**. The left side is the draft you sent and the right side is the returned text. Check both ordinary edits and marked suggestions. If every paragraph looks changed, your draft wraps its lines and import doesn't. Copy the Word file you sent into a folder of its own, import it there with the same precautions, and compare the two imports.
@@ -34,7 +32,7 @@ If your paper is in a Git repository, the quickest way is to have import [put th
 
 If you skipped the copy, recover the sent draft from [version history](../intro.md#getting-back-earlier-text) or import the original Word attachment into a separate folder using the same precautions. Without that draft, a difference could be your own later edit.
 
-For a [paper in several files](research-paper.md#bringing-word-edits-back), compare each returned section with its saved copy. The imported parent can point to `intro.imported.md` while your working parent still points to `intro.md`.
+For a [paper in several files](research-paper.md#bringing-word-edits-back), compare each returned section with its saved copy. An imported parent can point to `intro.imported.md` while your working parent still points to `intro.md`.
 
 ### Shared bibliographies
 

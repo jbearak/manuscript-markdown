@@ -101,23 +101,11 @@ To count the whole paper, open `paper.md` and clear any selection. The status ba
 
 ### Bringing Word edits back
 
-Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place.
+Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, each section goes back to the file it came from, with its own YAML.
 
-To put their edits in your files, save the document that comes back over the one you sent, as `paper.docx` beside `paper.md`. In VS Code's Explorer, right-click it, choose **Export to Markdown**, then **Update Paper**. With the CLI, the document can have any name.
+Choose **Replace** when VS Code asks, or pass `--force` to the CLI, to replace the parent and its sections with what the Word file has. The dialog names each section it replaces. Import reads only the Word file, so it doesn't keep edits you've made to these files since you exported. Commit them first, then compare the two versions in Git and bring back what you want to keep.
 
-```sh
-manuscript-markdown returned.docx --output paper.md --force
-```
-
-Each edit goes in the file it belongs to. Files your coauthor didn't change stay as they are, and in the others only the edited words change. Each section keeps its own YAML. Commit your files first, then look through what changed in the Source Control view.
-
-You can go on writing while the document is away. If you committed the version you sent, their edits are added beside your newer ones. A section you both changed in the same paragraph is left as it is. So is one that changed since you exported it, if the version you sent isn't in the repository, and one where import can't put their edits without changing more. Their version of it goes in a file of its own, such as `intro.imported.md`, and a warning names it. Copy over what you want and delete that file.
-
-Figures you've made anew since the export stay as they are. If you've moved or renamed one, import puts the old file back and says so, and you can delete it again. A figure your coauthor replaced is saved in a folder named after the paper, and the paper shows that one. Works they cited are added to the `.bib` file your paper cites from, which otherwise doesn't change.
-
-If two coauthors each return a copy, commit after you import the first. Import the second the same way, and its edits go beside the first one’s.
-
-A document exported by version 2.2 or earlier doesn't say which text it came from. Import then writes the paper anew. In a folder that already has `intro.md`, it puts the reviewed introduction in `intro.imported.md` and points the imported parent there. The section files it writes hold the body only, without the YAML.
+If you import to another name, such as `returned.md`, your sections stay as they are. Beside an existing `intro.md`, import saves the reviewed introduction as `intro.imported.md` and points the new parent there.
 
 If you move the paper to a new folder, keep linked files such as figures and spreadsheets at the same relative paths. Import recreates the section Markdown and preserves its links.
 

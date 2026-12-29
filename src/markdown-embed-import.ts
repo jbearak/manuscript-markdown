@@ -2,7 +2,7 @@
 // conversion so citations, captions, tracked changes and notes all use the
 // same document-wide numbering and the same readers as a one-file paper.
 import { dirname, join, posix, relative, resolve, sep } from 'path';
-import { lstatSync, mkdirSync, writeFileSync } from 'fs';
+import { closeSync, constants, lstatSync, mkdirSync, openSync, writeFileSync } from 'fs';
 import { readlink, realpath } from 'fs/promises';
 import { canonicalPath } from './bibliography-paths';
 import { MARKDOWN_FILE_RE, MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds } from './embed-preprocess';
@@ -10,12 +10,14 @@ import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
 import { tableCaptionSource } from './captions';
-import { importedPictures, type ImportedPictures, type KeepsPicture } from './imported-pictures';
+import { importedPictures, type ImportedPictures } from './imported-pictures';
 import type { ProjectFiles } from './project-files';
 
 const PICTURE_FILE_RE = /\.(?:png|jpe?g|gif|svg)$/i;
 
-export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
+/** Whether import may write a section to `path`: 'replaces' where a file is
+ *  there that it may write over, false where it needs another name */
+export type MarkdownFileAvailable = (path: string) => boolean | 'replaces' | 'blocked';
 export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
 
 interface Restored {
@@ -24,8 +26,6 @@ interface Restored {
   markdownFiles?: Map<string, string>;
   /** The sections' directives, as the files have them */
   directives?: string[];
-  /** Each section's ID as it was exported (see sourceId), by its path */
-  sources?: Map<string, string>;
   warnings: string[];
 }
 
@@ -44,10 +44,10 @@ export function readMarkdownSections(stored: string | null): MarkdownEmbeds | nu
     if (value.beforeCaptions !== undefined && (!Array.isArray(value.beforeCaptions) || value.beforeCaptions.length > 2 * value.sections.length)) return;
     for (const section of value.sections) {
       const text = section?.directive;
-      if (section?.source !== undefined && !/^[0-9a-f]{40}$/.test(section.source)) delete section.source;
       if (typeof text !== 'string' || !labels(section.notes) || typeof section.id !== 'string' || !sectionKey.test(section.id)) return;
       const directive = storedEmbedDirective(text);
       if (!directive || !isMarkdownEmbed(directive)) return;
+      if (section.frontmatter !== undefined && typeof section.frontmatter !== 'string') return;
     }
     return value;
   } catch {
@@ -166,7 +166,7 @@ export function restoreMarkdownSections(
   /** All the Markdown, without what a paper kept in its files leaves out,
    *  as an unlinked bibliography, but where it's kept `inline` */
   render: (sectionTable?: SectionTable, inline?: boolean) => string,
-  available?: MarkdownFileAvailable, rebaseCaption?: (item: ContentItem, folder: string) => void, keepNames = false,
+  available?: MarkdownFileAvailable, rebaseCaption?: (item: ContentItem, folder: string) => void,
 ): Restored | undefined {
   // Some editors and document-inspection tools strip custom properties
   // but keep the hidden paragraphs. Keep the edited text in that case.
@@ -306,7 +306,7 @@ export function restoreMarkdownSections(
     if (item.type === 'image' || item.type === 'table') rebaseCaption?.(item, folder);
   }
 
-  const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available, keepNames);
+  const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
     return restored;
@@ -320,10 +320,9 @@ const pathKey = (file: string) => file.normalize().toLowerCase();
 /** A repeated file with different edits gets distinct copies. */
 function splitSections(
   markdown: string, metadata: MarkdownEmbeds, markers: Map<string, Marker>, paths: Map<number, string>,
-  available?: MarkdownFileAvailable, keepNames = false,
+  available?: MarkdownFileAvailable,
 ): Restored | undefined {
   const { sections } = metadata;
-  const sources = new Map<string, string>();
   const lines = linesWithNotes(markdown, sections, markers);
   const files = new Map<string, string>();
   const names = new Set<string>();
@@ -335,6 +334,7 @@ function splitSections(
     for (let dir = posix.dirname(pathKey(file)); dir !== '.' && !names.has(dir); dir = posix.dirname(dir)) names.add(dir);
   }
   const warnings: string[] = [];
+  const losesFrontmatter = new Set<string>();
   const directives: string[] = [];
   const seen = new Set<number>();
   const root: string[] = [];
@@ -348,7 +348,7 @@ function splitSections(
       continue;
     }
     const { index, close } = marker;
-    const { directive } = sections[index];
+    const { directive, frontmatter } = sections[index];
     if (!close) {
       if (seen.has(index)) return;
       seen.add(index);
@@ -359,16 +359,16 @@ function splitSections(
     if (frame.index !== index) return;
     stack.pop();
     const parent = stack[stack.length - 1];
-    const body = asFile(frame.lines);
+    const body = (frontmatter ?? '') + asFile(frame.lines);
     let file = frame.file;
     let occurrence = 0;
     for (;;) {
       const key = pathKey(file);
       if (!occurrence || !requested.has(key)) {
         if (files.get(file) === body) break;
-        let free = !names.has(key) && (available?.(file) ?? true);
-        if (keepNames && !occurrence && free === false) free = !names.has(key);
+        const free = !names.has(key) && (available?.(file) ?? true);
         if (free === 'blocked') return;
+        if (free === 'replaces' && frontmatter === undefined) losesFrontmatter.add(file);
         if (free) break;
       }
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
@@ -376,8 +376,6 @@ function splitSections(
     }
     if (file !== frame.file && !files.has(file)) warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
     files.set(file, body);
-    const { source } = sections[index];
-    if (source && file === frame.file) sources.set(file, source);
     names.add(pathKey(file));
     // A note indents its whole body once, even through nested includes.
     // Only the outermost directive goes back into that indented body.
@@ -389,17 +387,27 @@ function splitSections(
     parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
-  return { markdown: root.join('\n'), markdownFiles: files, directives, sources, warnings };
+  if (losesFrontmatter.size) warnings.push('An older version exported this Word document, without the YAML at the start of its sections. If ' + [...losesFrontmatter].join(', ') + ' had any, put it back.');
+  return { markdown: root.join('\n'), markdownFiles: files, directives, warnings };
 }
 
-/** The CLI and VS Code both choose names before replacing the parent.
- * Never overwrite a section, even on --force. A directory symlink can
- * put a nominally relative file outside the output tree. Check every
- * directory again when writing, and create the file exclusively. */
-export function markdownFileOutput(parent: string) {
+function replaceFile(target: string, text: string): void {
+  // Bun refuses numeric flags on Windows, where the lstat before this is
+  // what keeps a link from being followed
+  const fd = openSync(target, process.platform === 'win32' ? 'w' : constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+  try { writeFileSync(fd, text); } finally { closeSync(fd); }
+}
+
+/** The CLI and VS Code both choose names before replacing the parent. A
+ * section's file is written over only where `replaces` says so, as with
+ * --force or once the user has agreed, whatever it has: a conversion reads
+ * only the Word file. A directory symlink can put a nominally relative file
+ * outside the output tree. Check every directory again when writing, and
+ * follow no link. */
+export function markdownFileOutput(parent: string, replaces: (relative: string) => boolean = () => false) {
   const outputs = [pathKey(resolve(parent))];
   const root = dirname(resolve(parent));
-  const check = (relative: string, create = false, type = MARKDOWN_FILE_RE): boolean | 'blocked' => {
+  const check = (relative: string, create = false, type = MARKDOWN_FILE_RE): boolean | 'replaces' | 'blocked' => {
     if (outputPath('', relative, type) !== relative) return 'blocked';
     const target = join(root, relative);
     // Nor past the longest path macOS opens, where the document's name for it makes it so
@@ -418,10 +426,12 @@ export function markdownFileOutput(parent: string) {
         return 'blocked';
       }
     }
-    return !lstatSync(target, { throwIfNoEntry: false });
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (!stat) return true;
+    return type === MARKDOWN_FILE_RE && stat.isFile() && replaces(relative) && 'replaces';
   };
   // Invalid or inaccessible names must not prevent reading the paper.
-  const available = (relative: string, type = MARKDOWN_FILE_RE): boolean | 'blocked' => {
+  const available = (relative: string, type = MARKDOWN_FILE_RE): boolean | 'replaces' | 'blocked' => {
     try { return check(relative, false, type); }
     catch { return 'blocked'; }
   };
@@ -435,14 +445,16 @@ export function markdownFileOutput(parent: string) {
     },
     available: (relative: string) => available(relative),
     /** Where to put the paper's pictures, for one conversion */
-    pictures: (project: ProjectFiles, keeps?: KeepsPicture): ImportedPictures => importedPictures(resolve(parent), path => available(path, PICTURE_FILE_RE), project, keeps),
+    pictures: (project: ProjectFiles): ImportedPictures => importedPictures(resolve(parent), path => available(path, PICTURE_FILE_RE) as boolean | 'blocked', project),
     async write(files: ReadonlyMap<string, string> | undefined, pictures: ReadonlyMap<string, Uint8Array> | undefined, writeParent: () => void | Promise<void>): Promise<string[]> {
       const written: string[] = [];
       try {
         for (const [relative, text] of files ?? []) {
           const target = join(root, relative);
-          if (check(relative, true) !== true) throw new Error('Cannot create Markdown section without overwriting a file or following a link: ' + target);
-          writeFileSync(target, text, { flag: 'wx' });
+          const there = check(relative, true);
+          if (there !== true && there !== 'replaces') throw new Error('Cannot create Markdown section without overwriting a file or following a link: ' + target);
+          if (there === 'replaces') replaceFile(target, text);
+          else writeFileSync(target, text, { flag: 'wx' });
           written.push(target);
         }
         for (const [relative, data] of pictures ?? []) {

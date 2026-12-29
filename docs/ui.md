@@ -252,13 +252,15 @@ These shortcuts are active when a Markdown file has focus. The extension doesn�
 
 The output is saved with the same base name as the source file (e.g., `report.docx` → `report.md`). If the document contains bibliographic data, a `.bib` file is also generated alongside it.
 
-**Output file conflict** — if the target `.md` (or `.bib`) file already exists, a modal dialog asks what to do. If the document was exported from that `.md` file, it names the files the edits belong in and offers **Update Paper**, which puts just the edits in them (see [bringing Word edits back](guides/research-paper.md#bringing-word-edits-back)). Otherwise:
+**Output file conflict** — if the target `.md` (or `.bib`) file already exists, a modal dialog asks what to do:
 
 | Scenario | Message |
 |----------|---------|
 | `.md` exists | `"<name>.md" already exists in this folder. Replace it or save with a new name?` |
 | `.bib` exists | `"<name>.bib" already exists in this folder. Replace it or save with a new name?` |
 | Both exist | `"<name>.md" and "<name>.bib" already exist in this folder. Replace them or save with a new name?` |
+
+For a [paper in several files](guides/research-paper.md#bringing-word-edits-back), the dialog also names the sections that **Replace** overwrites. **New Name** leaves them as they are.
 
 Buttons: **Replace** · **New Name** · **Cancel**
 

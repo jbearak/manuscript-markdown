@@ -44,6 +44,14 @@ export function getOutputConflictMessage(
 	return `"${name}.bib" already exists in this folder. Replace it or save with a new name?`;
 }
 
+/** What the dialog adds where the paper's sections are replaced with it */
+export function getReplacedSectionsMessage(files: readonly string[]): string {
+	if (!files.length) { return ''; }
+	const most = 10;
+	const names = files.slice(0, most).map(file => '"' + file + '"').join(', ');
+	return ' Replacing also overwrites its sections ' + names + (files.length > most ? ' and ' + (files.length - most) + ' more' : '') + '.';
+}
+
 export function getOutputBasePath(selectedPath: string): string {
 	return selectedPath.replace(/\.md$/i, '');
 }
