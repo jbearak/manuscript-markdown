@@ -13,7 +13,7 @@ const commands = new Map<string, (uri: unknown) => Promise<void>>();
 const errors: string[] = [];
 const dialogs: string[] = [];
 /** What the user picks in each dialog, and in the one to save a file */
-let choice: string | undefined = 'Replace';
+let choice: string | undefined | (() => string) = 'Replace';
 let saveAs = 'other.md';
 
 mock.module('vscode', () => {
@@ -31,7 +31,7 @@ mock.module('vscode', () => {
     },
     window: {
       activeTextEditor: undefined, visibleTextEditors: [], tabGroups: { all: [], onDidChangeTabs: () => nothing }, createStatusBarItem: () => ({ ...nothing, show() {}, hide() {} }),
-      showWarningMessage: async (message: string) => { dialogs.push(message); return choice; }, showSaveDialog: async () => file(at(saveAs)), showErrorMessage: async (message: string) => { errors.push(message); },
+      showWarningMessage: async (message: string) => { dialogs.push(message); return typeof choice === 'function' ? choice() : choice; }, showSaveDialog: async () => file(at(saveAs)), showErrorMessage: async (message: string) => { errors.push(message); },
     },
     commands: { registerCommand: (name: string, run: (uri: unknown) => Promise<void>) => { commands.set(name, run); return nothing; } },
     Uri: { file }, env: { uriScheme: 'vscode', uiKind: 1 }, extensions: { getExtension: () => undefined }, version: { toString: () => '1.151.1' },
@@ -138,7 +138,12 @@ test('leaves a paper\'s sections where the user cancels or picks another name', 
   choice = undefined;
   await run();
   expect([text('paper.md'), text('intro.md'), existsSync(at('intro.imported.md'))]).toEqual([...before, false]);
-  choice = 'New Name';
+  // New Name, then Replace for the .bib file, which import adds to
+  dialogs.length = 0;
+  choice = () => dialogs.length === 1 ? 'New Name' : 'Replace';
   await run();
+  expect(errors).toEqual([]);
   expect([text('paper.md'), text('intro.md')]).toEqual(before);
+  expect(text('other.md')).toBe(PAPER.replace('intro.md', 'intro.imported.md'));
+  expect(text('intro.imported.md')).toBe(INTRO.replace('counted', 'watched'));
 });
