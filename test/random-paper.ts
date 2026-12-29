@@ -84,9 +84,12 @@ const itemsWithComments = fc.tuple(fc.array(fc.tuple(plain, pick('', '\n  <!-- a
   .map(([items, between]) => items.map(([text, comment]) => '- ' + text + comment).join(between));
 // Two comments by ID, with their text in each place it can be, in a block
 const id = fc.noBias(fc.integer({ min: 100, max: 999_999 }));
-const comments = fc.tuple(words, words, id, id, pick(' XY', '\nX Y', '\nX\nY', '\nX Y\nMore.', '\nXY\nMore.', '\n\nX\nY', '\n\nX Y', '\n\nXY', '\n\nX\n\nY', '\n\nX Y\n\nMore.', '\n\nX\n\nMore.\n\nY'), often(['', ''], ['> ', '> '], ['- ', '  '], ['1. ', '   ']))
-  .map(([one, two, first, second, tail, [lead, inside]]) => lead + ('A {#I}' + one + '{/I} and {#J}' + two + '{/J}.' + tail.replace('X', '{#I>>One<<}').replace('Y', '{#J>>Two<<}')).replaceAll('I}', first + '}').replaceAll('J}', second + '}')
+const comments = fc.tuple(words, words, id, id, pick(' XY', '\nX Y', '\nX\nY', '\nX Y\nMore.', '\nXY\nMore.', '\n\nX\nY', '\n\nX Y', '\n\nXY', '\n\nX\n\nY', '\n\nX Y\n\nMore.', '\n\nX\n\nMore.\n\nY'), often(['', ''], ['> ', '> '], ['- ', '  '], ['1. ', '   ']), often('Two', 'Two\nThree'))
+  .map(([one, two, first, second, tail, [lead, inside], body]) => lead + ('A {#I}' + one + '{/I} and {#J}' + two + '{/J}.' + tail.replace('X', '{#I>>One<<}').replace('Y', '{#J>>' + (tail[0] !== '\n' || lead && /^\nX ?Y/.test(tail) ? 'Two' : body) + '<<}')).replaceAll('I}', first + '}').replaceAll('J}', second + '}')
     .replace('#I>', '#' + first + '>').replace('#J>', '#' + second + '>').split('\n').map((line, k) => k === 0 ? line : line ? inside + line : inside.trimEnd()).join('\n'));
+// The text of a comment in a list between two of its items, not in one
+const commentedItems = fc.tuple(words, words, id, pick('1. 2. ', '1. 1. ', '3. 4. ', '- - ', '1) 2) '), pick('\n\n', '\n'), pick('', '\nMore'))
+  .map(([one, two, id, marks, gap, more]) => marks.slice(0, 3).replace('- -', '- ') + 'A {#' + id + '}' + one + '{/' + id + '}.' + '\n\n{#' + id + '>>One' + more + '<<}' + gap + marks.slice(3).replace(/^ $/, '- ') + two);
 const directives = fc.shuffledSubarray(['<!-- table-font: Arial -->\n', '<!-- table-font-size: 9 -->\n', '<!-- table-digits: 2 -->\n', '<!-- table-col-widths: 2, 1 -->\n', '<!-- table-col-widths: 0.50 0.50 -->\n', '<!--table-digits: 1-->\n'], { minLength: 1, maxLength: 2 }).filter(lines => new Set(lines.map(line => line.split(':')[0].replace(/ /g, ''))).size === lines.length).map(lines => lines.join(''));
 const quote = fc.tuple(fc.array(sentence, { minLength: 1, maxLength: 3 }), often('> ', '>'), often('\n', '\n>\n', '\n>\n', '\n> ---\n', '\n> ***\n', '\n>\n> ---\n'), often('', '[!NOTE]\n', '[!TIP]\n', '[!NOTE]\\\n', '[!NOTE]  \n'), often('', '\n>', '\n>\n>', '\n> ==='), often('', '- ', '- [x] ', '1. ', '## '), often('', '>\n', '>\n>\n'))
   .map(([texts, mark, between, alert, end, item, lead]) => {
@@ -130,7 +133,7 @@ const gridTable = fc.array(fc.tuple(word, word), { minLength: 1, maxLength: 3 })
 
 const block = fc.oneof(
   { weight: 8, arbitrary: paragraph.map(text => ['text', text]) }, { weight: 3, arbitrary: heading.map(text => ['heading', text]) }, { weight: 4, arbitrary: list.map(text => ['list', text]) }, itemsWithCode.map(text => ['list', text]), itemsWithComments.map(text => ['list', text]),
-  { weight: 2, arbitrary: quote.map(text => ['quote', text]) }, deepQuote.map(text => ['quote', text]), comments.map(text => ['comments', text]), transcript.map(text => ['transcript', text]), tabbed.map(text => ['tabs', text]),
+  { weight: 2, arbitrary: quote.map(text => ['quote', text]) }, deepQuote.map(text => ['quote', text]), comments.map(text => ['comments', text]), commentedItems.map(text => ['list', text]), transcript.map(text => ['transcript', text]), tabbed.map(text => ['tabs', text]),
   pick('{++A new paragraph.++}', '{--An old paragraph.--}', '{++One.\n\nTwo.++}', '{++# New++}', 'Text.{++\n\nMore.++}', '{--One \n\n\nTwo\n \nThree.--}', '{--One.' + equation + 'two--}', '{++One' + equation + '\nTwo.++}', 'One {++\n\ntwo++}', '{++One.\n\n  Two.\ngoes on++} here').map(text => ['change', text]),
   fc.tuple(directives, table).map(([lines, text]) => ['table', lines + text]), fc.tuple(pick('no-indent', 'indent'), plain).map(([name, text]) => ['indent', '<!-- ' + name + ' -->\n' + text]), { weight: 2, arbitrary: fence.map(text => ['fence', text]) }, indented.map(text => ['code', text]), { weight: 3, arbitrary: table.map(text => ['table', text]) },
   htmlTable.map(text => ['html', text]), gridTable.map(text => ['grid', text]), pick('---', '***', '* * *', '-----', '---  ').map(text => ['rule', text]), pick('<!-- A comment -->', '<!-- one\ntwo -->').map(text => ['comment', text]),

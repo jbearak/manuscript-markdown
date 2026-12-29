@@ -2527,3 +2527,23 @@ A **🏿 *b* c** 🏿
 # *a*{#sec-a} #
 A{#sec-a}\n===
 <table>\n<tr><td style="white-space: pre-wrap">a  b</td></tr>\n</table>
+
+#: The text of comments of two lines, and between two numbered items
+x[^1]\n\n[^1]: {#1}a{/1} {#2}b{/2}\n\n    {#1>>X<<} {#2>>Y\n    Z<<}
+x[^1]\n\n[^1]: {#1}a{/1} {#2}b{/2}\n\n    {#1>>X\n    W<<} {#2>>Y\n    Z<<}
+x[^1]\n\n[^1]: {#2}b{/2}\n\n    {#2>>Y\n    Z<<}
+{#1}a{/1} {#2}b{/2}\n\n{#1>>X<<} {#2>>Y\nZ<<}
+> {#1}a{/1} {#2}b{/2}\n>\n> {#1>>X<<} {#2>>Y\n> Z<<}
+- {#1}a{/1} {#2}b{/2}\n\n  {#1>>X<<} {#2>>Y\n  Z<<}
+x[^1]\n\n[^1]: {#1}a{/1} {#2}b{/2}\n\n    {#1>>X<<}   {#2>>Y\n    Z\n    V<<}\n\n    More.
+{#1}a{/1} {#2}b{/2} {#3}c{/3}\n\n{#1>>X<<} {#2>>Y\nZ<<}\n{#3>>V\nW<<}
+1. First {#1}item{/1}.\n\n{#1>>Check<<}\n\n2. Second.
+- a\n  1. b {#1}x{/1}\n\n  {#1>>c<<}\n\n  2. c
+- a\n  1. b [r]\n\n  [r]: /u\n\n  2. c
+1. a {#1}x{/1}\n\n{#1>>c<<}\n\n1. c
+1. a {#1}x{/1}\n\n{#1>>c\nd<<}\n\n1. c
+1. a\n2. b {#1}x{/1}\n\n{#1>>c<<}\n{#2>>d<<}\n\n3. c {#2}y{/2}
+1. a\n\n{#lone>>c<<}\n\n2. b
+1. a\n\n2. b\n\n{#l>>c<<}\n\n3. c
+1. a\n\n{#l>>c<<}\n\n[r]: /u\n\n1. b
+1) a {#1}x{/1}\n\n{#1>>c<<}\n\n2) c\n3) d

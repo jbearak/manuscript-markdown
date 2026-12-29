@@ -226,6 +226,20 @@ describe('an edit in Word changes only what was edited', () => {
     expect(await back(await zip.generateAsync({ type: 'uint8array' }))).toBe(after);
   });
 
+  // Export says these in Word for who reads it, and import leaves them out
+  it.each([
+    ['a missing citation', 'See [@nope] {==here==}{>>One<<}.\n\nEnd.\n', 'Citation data for @nope was not found in the bibliography file.', 'See [@nope] {==here==}{>>One<<}.\n\nEnd.\n\n{==Citation data for @nope was not found in the bibliography file.==}{>>@Bob | Fix<<}\n'],
+    ['a missing table', 'A {==b==}{>>One<<}.\n\n<!-- embed: gone.csv -->\n\nEnd.\n', 'could not embed', 'A {==b==}{>>One<<}.\n\n<!-- embed: gone.csv -->\n\n{==<p><strong&gt;Error: could not embed gone.csv — file not found</strong></p>==}{>>@Bob | Fix<<}\n\nEnd.\n'],
+  ])('a comment on what export says of %s, which stays with it, and one on more, which stays without', async (_name, paper, said, commented) => {
+    const docx = await toWord(paper), START = '<w:commentRangeStart w:id="7"/>', END = '<w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>';
+    const run = (text: string) => new RegExp('<w:r>(?:(?!</w:r>).)*' + text + '(?:(?!</w:r>).)*</w:r>', 's');
+    const comment = async (from: string, to: string) => back(await edited(await edited(docx, xml => xml.replace(run(from), found => START + found).replace(run(to), found => found + END)),
+      xml => xml.replace('</w:comments>', '<w:comment w:id="7" w:author="Bob"><w:p><w:r><w:t>Fix</w:t></w:r></w:p></w:comment>$&'), 'word/comments.xml'));
+    expect(await comment(said, said)).toBe(commented);
+    const [first, last] = paper.indexOf('embed') === -1 ? ['End', said] : [said, 'End'];
+    expect(await comment(first, last)).toBe(paper.replace('End.', '{==End.==}{>>@Bob | Fix<<}'));
+  });
+
   it('a line added to a comment on text in a grid table, whose columns stay as wide', async () => {
     const line = (c: string) => '+' + c.repeat(42) + '+' + c.repeat(14) + '+\n', row = (a: string, b: string) => '| ' + a.padEnd(40) + ' | ' + b.padEnd(12) + ' |\n';
     const table = (cell: string) => line('-') + row('Term', 'Model') + line('=') + row(cell, 'P(Y|X)') + line('-');
@@ -331,6 +345,7 @@ describe('an edit in Word changes only what was edited', () => {
     ['the space between a reference link and a ( deleted', 'See [Smith] (a(b(c))).\n\n[Smith]: https://e.com\n', blocks => { blocks[0] = blocks[0].replace('> (', '>('); }, 'See [Smith][Smith](a(b(c))).\n\n[Smith]: https://e.com\n'],
     ['the same with much in the parentheses', 'See [Smith] (' + 'x'.repeat(1500) + ').\n\n[Smith]: https://e.com\n', blocks => { blocks[0] = blocks[0].replace('> (', '>('); }, 'See [Smith][Smith](' + 'x'.repeat(1500) + ').\n\n[Smith]: https://e.com\n'],
     ['a space deleted in an HTML table\'s cell that shows each', '<table>\n<tr><td style="white-space: pre-wrap">a  b</td></tr>\n</table>\n', blocks => { blocks[0] = blocks[0].replace('a  b', 'a b'); }, '<table>\n<tr><td style="white-space: pre-wrap">a b</td></tr>\n</table>\n'],
+    ['the same in one whose tags are in capitals', '<table>\n<TR><TD style="white-space: pre-wrap">a  b</TD></TR>\n</table>\n', blocks => { blocks[0] = blocks[0].replace('a  b', 'a b'); }, '<table>\n<TR><TD style="white-space: pre-wrap">a b</TD></TR>\n</table>\n'],
     ['the text before a note and a : deleted', 'See[^1]: yes\n\n[^1]: N.\n', blocks => { blocks[0] = blocks[0].replace('See', ''); }, '[^1]\\: yes\n\n[^1]: N.\n'],
     ['the text before a line break of a tag deleted', 'a<br>\nb __c__\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t>a</w:t></w:r>', ''); }, '<br> b __c__\n'],
     ['the paragraph between an HTML table and a heading deleted', '<table>\n<tr><td>x</td></tr>\n</table>\n\nMid.\n# H\nb\n', blocks => blocks.splice(1, 1), '<table>\n<tr><td>x</td></tr>\n</table>\n\n# H\nb\n'],

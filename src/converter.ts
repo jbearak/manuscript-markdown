@@ -425,12 +425,20 @@ function missingCitationNotes(content: ContentItem[]): { keys: Set<string>; pape
     }
   });
   end(content.length);
-  if (notes.length === 0) return { keys, paper: content };
-  let note = 0;
-  return { keys, paper: content.filter((_, k) => {
-    while (note < notes.length && notes[note][1] <= k) note++;
-    return !(note < notes.length && notes[note][0] <= k);
-  }) };
+  return { keys, paper: withoutAdded(content, notes) };
+}
+
+/** `content` without `added`, the paragraphs export adds for who reads the
+ *  Word file, each from an item up to another, but for one with a comment on
+ *  nothing else, which would go with it */
+function withoutAdded(content: ContentItem[], added: ReadonlyArray<readonly [start: number, end: number]>): ContentItem[] {
+  if (added.length === 0) return content;
+  const commentsOf = (item: ContentItem) => 'commentIds' in item ? [...item.commentIds ?? []] : [];
+  const within = (ranges: typeof added) => new Set(ranges.flatMap(([start, end]) => Array.from({ length: end - start }, (_, k) => start + k)));
+  const all = within(added);
+  const kept = new Set([...all].some(k => commentsOf(content[k]).length > 0) ? content.flatMap((item, k) => all.has(k) ? [] : commentsOf(item)) : []);
+  const gone = within(added.filter(([start, end]) => content.slice(start, end).every(item => commentsOf(item).every(id => kept.has(id)))));
+  return content.filter((_, k) => !gone.has(k));
 }
 
 const EMBED_ERROR_RE = /^<p><strong>Error: (?:could not embed [^\n]* \u2014|unsupported embed format:) [^\n]*<\/strong><\/p>$/;
@@ -439,22 +447,18 @@ const EMBED_ERROR_RE = /^<p><strong>Error: (?:could not embed [^\n]* \u2014|unsu
  *  who reads it, after the hidden directive of a table it couldn't embed, as
  *  where its file isn't there, which the paper has the directive alone for */
 function withoutEmbedErrors(content: ContentItem[]): ContentItem[] {
-  let kept: ContentItem[] | undefined;
+  const errors: Array<[number, number]> = [];
   for (let i = 0; i < content.length; i++) {
     const item = content[i], directive = content[i - 1];
     if (item.type === 'para' && directive?.type === 'html_comment' && parseEmbedDirective(directive.text)) {
       let text = '';
       let end = i + 1;
       for (let next = content[end]; next?.type === 'text'; next = content[++end]) text += next.text;
-      if (EMBED_ERROR_RE.test(text)) {
-        kept ??= content.slice(0, i);
-        i = end - 1;
-        continue;
-      }
+      if (EMBED_ERROR_RE.test(text)) errors.push([i, end]);
+      i = end - 1;
     }
-    kept?.push(item);
   }
-  return kept ?? content;
+  return withoutAdded(content, errors);
 }
 
 /** The keys of the text of citations in deletions in `content` and its
@@ -20595,6 +20599,15 @@ function buildMarkdownOnce(
   if (options?.commentPlaces?.size) for (const [k, items] of [mergedContent, ...noteEntries.map(entry => entry.body)].entries()) placeInText(items, k > 0);
   const placedComments = new Map([...commentIdRemap].filter(([id, name]) => places.has(name) && !emittedIdCommentBodies.has(id)));
   for (const id of placedComments.keys()) emittedIdCommentBodies.add(id);
+  const namesPlaced = new Set(placedComments.values());
+  // Whether the lines before an item, as `layout` has them, have a definition
+  // or a comment's text that ends the list before it, as they're in none of
+  // its items
+  const endsList = (layout: BlockLayout | undefined, level: number): boolean => {
+    const indent = /^[ \t]*/.exec(layout?.first ?? ' '.repeat(listItemIndent(level)))![0].length;
+    return (layout?.above ?? '').split('\n').some(line => line.search(/\S/) <= indent
+      && (/^[ \t]*(?:\[|\{#[^\s{}>]+>>)/.test(line) || commentsPlacedOn(line).some(name => namesPlaced.has(name))));
+  };
   // A comment in a table cell whose body has more than one line takes ID
   // syntax, which puts the body after the table, as a cell has one line
   const bodyHasLines = (c: Comment) => c.text.includes('\n') || (!!c.replies?.length
@@ -22061,11 +22074,11 @@ function buildMarkdownOnce(
       // Markdown carries a top-level list on across blank lines, so where
       // Word starts one over, a comment keeps the two apart, or the indent
       // directive written before the item (see listBlockStart), but for a
-      // fence right before the item, or a definition between them, which
-      // does. File markers disappear on the next export, so a restart across
+      // fence right before the item, or a definition or a comment's text
+      // between them, which does. File markers disappear on the next export, so a restart across
       // files needs the comment too.
       const carriesOn = item.listMeta?.level === 0 && topOrderedNext !== undefined && listContentEnd !== undefined
-        && output.slice(listContentEnd).every(part => !part.trim() || SECTION_MARKER.test(part.trim())) && !afterSentinel && !/^\[/m.test(layoutOf(item)?.above ?? '');
+        && output.slice(listContentEnd).every(part => !part.trim() || SECTION_MARKER.test(part.trim())) && !afterSentinel && !endsList(layoutOf(item), 0);
       // Nor does one whose numbers end in another mark, as 1) after 1.
       const level = item.listMeta?.level ?? 0, marked = listMarkerWidths.length > level && listMarks[level]?.type === 'ordered' ? listMarks[level].mark : undefined;
       const delimiter = /[\d#]([.)])/.exec(layoutOf(item)?.first ?? '')?.[1] ?? marked ?? layouts?.delimiter ?? '.';
@@ -22076,7 +22089,7 @@ function buildMarkdownOnce(
         if (output.length > 0) output[output.length - 1] = output[output.length - 1].replace(/\n+$/, '');
         output.push(writesListDirective(item) ? '\n\n' : '\n\n<!-- -->\n\n');
         endListContext();
-      } else if (orderedItem?.restarts && !changesDelimiter && item.listMeta!.level > 0 && listContentEnd !== undefined
+      } else if (orderedItem?.restarts && !changesDelimiter && item.listMeta!.level > 0 && listContentEnd !== undefined && !endsList(layoutOf(item), item.listMeta!.level)
           && output.slice(listContentEnd).every(part => !part.trim())) {
         // So does a sublist, which a comment in its parent item keeps apart
         while (output.length > 0 && !output[output.length - 1].trim()) output.pop();
@@ -23763,6 +23776,13 @@ function holdsOnlyComments(gap: string): boolean {
   return only;
 }
 
+/** What goes before the line after one that starts with `line`, to be in the
+ *  same quotes, items and note */
+function lineIndent(line: string): string {
+  const [, marks] = /^((?:[ \t>]|(?:[-*+]|\d+[.)])[ \t]+|\[\^[^\]\s]+\]:[ \t]*)*)/.exec(line)!;
+  return marks.replace(/\[\^[^\]\s]+\]:[ \t]*/g, '    ').replace(/[^ \t>]/g, ' ');
+}
+
 /** Puts the definitions of notes, each in `output` from where `definitions`
  *  says, and the text of comments the paper has in a paragraph of its own,
  *  by ID, where the paper has them (see gapOf in block-layout.ts), and those
@@ -23777,14 +23797,24 @@ function placeDefinitions(output: string[], bodyEnd: number, definitions: Readon
   const end = /^[^]*\S/.exec(layouts.end ?? '')?.[0];
   if (end) body = body.trim() ? body.replace(/\n+$/, '') + withNotePlaces(end) : withNotePlaces(end).replace(/^\n/, '');
   else if (texts.size > 0) body = body.replace(/\n+$/, '');
-  const filled = (markdown: string) => !markdown.includes(NOTE_PLACE) ? markdown : withoutGonePlaces(markdown.replace(/(\n*)([ \t>]*)\u0014([^\u0014\n]*)\u0014/g, (_place, before: string, prefix: string, name: string) => { // eslint-disable-line no-control-regex
-    const from = name[0] === '#' ? commentTexts : texts;
-    const text = from.get(name);
-    from.delete(name);
-    return before + (text === undefined ? prefix + GONE_PLACE
+  const filled = (markdown: string) => {
+    if (!markdown.includes(NOTE_PLACE)) return markdown;
+    // Where the line read last starts and ends, and what goes before the
+    // lines after one that starts there
+    let start = 0, end = -1, indent = '';
+    return withoutGonePlaces(markdown.replace(/(\n*)([ \t>]*)\u0014([^\u0014\n]*)\u0014/g, (_place, before: string, space: string, name: string, at: number) => { // eslint-disable-line no-control-regex
+      const from = name[0] === '#' ? commentTexts : texts;
+      const text = from.get(name);
+      from.delete(name);
+      if (text === undefined) return before + space + GONE_PLACE;
+      if (end < at + before.length) {
+        while (end < at + before.length) [start, end] = [end + 1, (markdown.indexOf('\n', end + 1) + 1 || markdown.length + 1) - 1];
+        indent = lineIndent(markdown.slice(start, at + before.length + space.length));
+      }
       // An item's indent, which a comment's lines in Word can have
-      : prefix + text.replace(/\n(.*)/g, (_line, line: string) => '\n' + (!line ? prefix.trimEnd() : !prefix.trim() && line.startsWith(prefix) ? line : prefix + line)));
-  }));
+      return before + space + text.replace(/\n(.*)/g, (_line, line: string) => '\n' + (!line ? indent.trimEnd() : !indent.trim() && line.startsWith(indent) ? line : indent + line));
+    }));
+  };
   // The comments' texts in notes first, which the body's notes then have
   for (const [name, text] of texts) texts.set(name, filled(text));
   const startsWithPlace = body[0] === NOTE_PLACE;
