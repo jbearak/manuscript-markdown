@@ -99,6 +99,6 @@ Without a matching style or a template, Word export supplies a single-spaced, 9 
 
 ## Make an anonymous copy
 
-Work in a fresh folder. Leave out `author:`, visible bylines, acknowledgments and identifying links where the journal requires it. Check self-citations according to the journal’s policy. Inspect headers, footers, file names, tracked changes, comments, document properties and supplements. A previously exported Word file can supply identifying headers and footers.
+Work in a fresh folder. Leave out `author:`, visible bylines, acknowledgments and identifying links where the journal requires it. Check self-citations according to the journal’s policy. Inspect headers, footers, file names, tracked changes, comments, document properties and supplements. A Word file used as a template can supply identifying headers and footers.
 
 **A DOCX can carry the entire BibTeX file**, including uncited entries, attachment paths and Zotero identities, in custom properties. Hidden comments can also survive export. Use a separate submission bibliography with only the necessary entries and fields. Inspect the exported copy for hidden content and metadata, including field codes. Keep an untouched master for later edits. If the journal accepts PDF, inspect the PDF’s text, links and properties too.

@@ -84,7 +84,7 @@ manuscript-markdown paper.md --to pdf
 manuscript-markdown paper.md --output out/paper.pdf
 ```
 
-Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …), laid out as pages as Word lays it out. `paper.docx` isn't read or written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
+Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …), laid out as pages as Word lays it out. `paper.docx` isn't written, nor read unless `--template` names it. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
 
 ### Markdown to HTML
 

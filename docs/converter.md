@@ -12,7 +12,7 @@
 
 The [CLI](cli.md) offers the same conversion directions. For a paper in sections, export [the parent file](guides/research-paper.md#writing-a-paper-in-separate-files).
 
-**Keep the reviewer’s file.** Export builds the Word document from the Markdown and takes nothing from a same-named Word file, neither its edits nor its styles, unless you [choose it as the template](#template-support). Choose **New Name** when prompted, or [import and compare the reviewer’s copy](guides/review.md#bring-back-a-reviewers-copy) first.
+**Keep the reviewer’s file.** Export builds the Word document from the Markdown, and never keeps edits made in a Word file it replaces. That file's styles, headers and footers go too, unless you [choose it as the template](#template-support), which keeps those but not its edits. Choose **New Name** when prompted, or [import and compare the reviewer’s copy](guides/review.md#bring-back-a-reviewers-copy) first.
 
 ## What to check after conversion
 
@@ -464,7 +464,7 @@ DOCX: comment on `Smith 2020` inside the citation `(Smith 2020)`
 
 ## Export to PDF
 
-**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same bibliography and frontmatter settings, and lays that out as pages itself; no other program is needed. It doesn't read, write or change `paper.docx`. **Export to PDF with Template**, or `--template` on the command line, lays out the `.docx` that **Export to Word with Template** would write.
+**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same bibliography and frontmatter settings, and lays that out as pages itself; no other program is needed. It doesn't write or change `paper.docx`, nor read it unless you choose it as the template. **Export to PDF with Template**, or `--template` on the command line, lays out the `.docx` that **Export to Word with Template** would write.
 
 Because the PDF is the Word document laid out as Word lays it out, it has the same page size, margins, columns, styles, spacing, numbering, footnotes, headers and footers, and about as many pages as the document has in Word.
 

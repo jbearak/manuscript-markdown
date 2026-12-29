@@ -32,7 +32,7 @@ For a full paper, save [sample.md](sample.md) and [sample.bib](sample.bib) toget
 
 Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export to Markdown**. Open the resulting `.md` tab to edit the text. If a `.bib` tab opens too, it contains the bibliography. Check the imported tables, images, equations and comments against the original, and read any conversion warnings.
 
-**Import a reviewer’s copy before exporting again.** Export takes nothing from the Word file it replaces, so any edits made in Word are lost. [Compare drafts and bring back comments and references](docs/guides/review.md).
+**Import a reviewer’s copy before exporting again.** Export rebuilds the text from your Markdown, so replacing a Word file loses any edits made in it. [Compare drafts and bring back comments and references](docs/guides/review.md).
 
 ## Documentation
 
