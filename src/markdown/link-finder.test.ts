@@ -24,9 +24,10 @@ function balanced(link: Link, text: string): Link {
 }
 const plain = ({ schema, index, lastIndex, raw, url }: Link): Link => ({ schema, index, lastIndex, raw, url });
 
+// A note's reference ends one for us
+const withoutNotes = (text: string): string => text.replace(/\[\^+/g, '[');
 const text = fc.array(fc.constantFrom('http://', 'https://', 'ftp://', 'mailto:', 'HTTP://', 'http:', '//', '@', 'a', 'b.c', '.com', '.org', 'e.uk', 'xn--', 'xn--a-', '-', '--', '.', '..', '...', ',', ';', ':', ':80', ':99999', ':65535', ':00080', '/', '?', '#', '!', '!!', '(', ')', '[', ']', '{', '}', '"', '\'', '<', '>', '|', '｜', ' ', '\n', '_', '*', '%20', '&', '=', '+', '$', '~', 'é', '中', '。', '，', '\u00a0', '\u200b', '\ufeff', '1.2.3.4', '256.1.1.1', 'x@y.com', 'рф', '😀', 'x'.repeat(62), 'x'.repeat(64), '`', '^', '\\', '0'), { maxLength: 14 })
-  // A note's reference ends one for us
-  .map(parts => parts.join('').replace(/\[\^+/g, '['));
+  .map(parts => withoutNotes(parts.join('')));
 
 describe('bare addresses', () => {
   test('are those linkify-it finds', () => {
@@ -43,7 +44,7 @@ describe('bare addresses', () => {
   test('are those linkify-it finds at a text\'s start, wherever it is in another', () => {
     fc.assert(fc.property(fc.constantFrom('http:', 'https:', 'FTP:', 'mailto:', 'x:', ''), text, text, (scheme, rest, before) => {
       // A backslash that ends a line is a hard break, which ends one for us
-      const given = (scheme + rest).replaceAll('\\', '');
+      const given = withoutNotes((scheme + rest).replaceAll('\\', ''));
       const link = /^[a-z]/i.test(given) ? linkify.matchAtStart(given) as Link | null : null;
       const want = link && balanced(link, given);
       const got = /^[a-z]/i.test(given) ? finder.matchAtStart(before + given, before.length) : null;

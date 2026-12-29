@@ -12430,7 +12430,7 @@ const ENDS_EQUATION = /(?:\${2}|\\end\{[^{}]*\})$/;
 const joinedLatex = (parts: readonly string[]): string => parts.map((part, k) => {
   const before = k > 0 ? parts[k - 1] : '';
   return (k > 0 && /^\u0015?\s*[_^']/.test(part) ? '{}' : /\\[A-Za-z]+\u0016?$/.test(before.slice(-100)) && /^\u0015?[A-Za-z]/.test(part) ? ' ' : '') + part;
-}).join('').replace(/^\u0015?\d[\d,.]*(?=\u0016?(?:\s|\\\r?\n))/, '$&{}');
+}).join('').replace(/^\u0015?\d(?:[\d,.\u0015\u0016]*[\d,.])?(?=[\u0015\u0016]*(?:\s|\\\r?\n))/, '$&{}');
 /* eslint-enable no-control-regex */
 
 /** An inline equation's Markdown: its LaTeX between dollar signs, with a
