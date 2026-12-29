@@ -47,7 +47,7 @@ export function getOutputConflictMessage(
 /** What the dialog adds where the paper's sections are replaced with it */
 export function getReplacedSectionsMessage(files: readonly string[]): string {
 	if (!files.length) { return ''; }
-	const most = 10;
+	const most = 40;
 	const names = files.slice(0, most).map(file => '"' + file + '"').join(', ');
 	return ' Replacing also overwrites its section' + (files.length === 1 ? ' ' : 's ') + names + (files.length > most ? ' and ' + (files.length - most) + ' more' : '') + '.';
 }

@@ -101,7 +101,7 @@ To count the whole paper, open `paper.md` and clear any selection. The status ba
 
 ### Bringing Word edits back
 
-Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, each section goes back to the file it came from, with its own YAML.
+Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, each section goes back to the file it came from. Its own YAML comes back too: the Word file holds it, though Word doesn't show it.
 
 Choose **Replace** when VS Code asks, or pass `--force` to the CLI, to replace the parent and its sections with what the Word file has. The dialog names each section it replaces. Import reads only the Word file, so it doesn't keep edits you've made to these files since you exported. Commit them first, then compare the two versions in Git and bring back what you want to keep.
 
