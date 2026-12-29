@@ -121,6 +121,17 @@ test('replaces a paper and its sections with what the Word file has, and reads n
   expect(text('other.bib')).toBe('@misc{unread, title = {Unread}}\n');
 });
 
+test('reads no .bib file but the one the Word file names, where there is one', async () => {
+  await returned();
+  const unused = Buffer.from('% Biblioth\xE8que\n', 'latin1');
+  writeFileSync(at('paper.bib'), unused);
+  choice = 'Replace';
+  await run();
+  expect(errors).toEqual([]);
+  expect(text('refs.bib')).toContain('cited');
+  expect(readFileSync(at('paper.bib')).equals(unused)).toBe(true);
+});
+
 test('leaves a paper\'s sections where the user cancels or picks another name', async () => {
   await returned();
   const before = [text('paper.md'), text('intro.md')];

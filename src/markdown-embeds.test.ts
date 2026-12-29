@@ -624,6 +624,16 @@ test('says which files may lose YAML where an older version exported the Word fi
   expect((await convertDocx(old)).warnings).toEqual([]);
 });
 
+test('two edits of a repeated section never write over a file of another name', async () => {
+  const { docx } = await manuscript({ 'part.md': 'Text.\n' }).export('<!-- include: part.md -->\n\n<!-- include: part.md -->\n');
+  const zip = await JSZip.loadAsync(docx), xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace('Text.', 'Edited.'));
+  const there = ['part.md', 'part.imported.md'];
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), 'authorYearTitle', { markdownFileAvailable: file => there.includes(file) ? 'replaces' : true });
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'part.md': 'Edited.\n', 'part.imported-2.md': 'Text.\n' });
+  expect(back.warnings).toEqual(['Kept part.md and put the imported section in part.imported-2.md.']);
+});
+
 test.skipIf(process.platform === 'win32')('writes over a section only where it may, and follows no link', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mm-section-replace-'));
   try {

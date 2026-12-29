@@ -368,8 +368,11 @@ function splitSections(
         if (files.get(file) === body) break;
         const free = !names.has(key) && (available?.(file) ?? true);
         if (free === 'blocked') return;
-        if (free === 'replaces' && frontmatter === undefined) losesFrontmatter.add(file);
-        if (free) break;
+        // Never a file of another name, which can be anyone's
+        if (free === 'replaces' ? !occurrence : free) {
+          if (free === 'replaces' && frontmatter === undefined) losesFrontmatter.add(file);
+          break;
+        }
       }
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
       file = frame.file.replace(MARKDOWN_FILE_RE, extension => '.imported' + (occurrence > 1 ? '-' + occurrence : '') + extension.toLowerCase());

@@ -21,7 +21,7 @@ import { previewCitationFileChanged, type BibliographyAction, type PreviewBiblio
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
-import { convertDocx, CitationKeyFormat } from './converter';
+import { convertDocx, CitationKeyFormat, extractBibliographyPath } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
 import { FROM_EXTENSIONS, MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
@@ -65,6 +65,7 @@ import {
 	resolveBibliographyWritePathForOutput,
 	resolveDocumentBibliography,
 	resolveDocumentBibliographyPath,
+	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
 	bibliographyTextToMerge,
@@ -856,17 +857,17 @@ export function activate(context: vscode.ExtensionContext) {
 				let existingBibtex: string | undefined;
 				// Where existingBibtex was read, for the check before writing
 				let existingBibPath: string | undefined;
-				// Read the .bib before conversion so Layer 3 can preserve
+				// Read existing .bib before conversion so Layer 3 can preserve
 				// uncited entries and original ordering. This happens before the
 				// conflict dialog, but the cost is a single file read and the
 				// .bib content is needed to produce the best conversion result.
-				// The .md beside the .docx is never read: a conversion takes the
-				// paper from the Word file alone, which names its .bib too.
-				const siblingBibUri = vscode.Uri.file(basePath + '.bib');
-				if (await regularFileExists(siblingBibUri.fsPath)) {
-					existingBibtex = readBibliographyToMerge(siblingBibUri.fsPath);
-					existingBibPath = siblingBibUri.fsPath;
-				}
+				// The Word file names it. The .md beside it is never read, as a
+				// conversion reads only its input.
+				const storedBibPath = await extractBibliographyPath(data);
+				const siblingBibPath = basePath + '.bib';
+				existingBibPath = storedBibPath ? await resolveExistingBibliographyPath(storedBibPath, path.dirname(uri.fsPath), regularFileExists, workspaceRootPath()) : undefined;
+				if (existingBibPath === undefined && await regularFileExists(siblingBibPath)) existingBibPath = siblingBibPath;
+				if (existingBibPath !== undefined) existingBibtex = readBibliographyToMerge(existingBibPath);
 				let mdUri = existingMdUri;
 				const mdExists = await fileExists(mdUri);
 				// Its sections' files are replaced with the paper, if the user agrees
