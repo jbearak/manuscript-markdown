@@ -348,6 +348,20 @@ describe('a note and what refers to it again', () => {
     }
   });
 
+  // Its mark goes with the first of its text, and what else says which it is stays
+  test('go to their note, which keeps its label, where someone moved the start of its text into another or swapped two', async () => {
+    const moved = '<w:bookmarkStart w:id="99" w:name="_MdNote2_Copy_1"/><w:bookmarkEnd w:id="99"/><w:r><w:t xml:space="preserve"> Note b.</w:t></w:r>', edited = (text: string) => PAPER.replace(': Note b.', ': Rest.').replace('Note a.', text);
+    expect(await saved([note(2, '_MdNote1', 'Note a.').replace('</w:p>', moved + '</w:p>'), note(3, '', 'Rest.')])).toBe(edited('Note a. Note b.'));
+    expect(await saved([note(2, '_MdNote1', 'Note a.').replace('<w:bookmarkStart', moved + '$&'), note(3, '', 'Rest.')])).toBe(edited('Note b. Note a.'));
+    // With the bookmark that was around its number, which LibreOffice puts in the text
+    const bookmark = '<w:bookmarkStart w:id="98" w:name="_Ref100000002"/><w:bookmarkEnd w:id="98"/>';
+    expect(await saved([note(2, '_MdNote1', 'Note a.').replace('</w:p>', bookmark + moved + '</w:p>'), note(3, '', 'Rest.')])).toBe(edited('Note a. Note b.'));
+    const zip = await JSZip.loadAsync((await convertMdToDocx('A[^a] B[^b] C[^b].\n\n[^a]: One.\n\n[^b]: Two.\n')).docx), xml = await zip.file('word/footnotes.xml')!.async('string');
+    const [one, two] = [1, 2].map(id => new RegExp('<w:bookmarkStart [^>]*"_MdNote' + id + '"[^>]*>.*?(?=</w:p>)', 's').exec(xml)![0]);
+    zip.file('word/footnotes.xml', xml.replace(one, '\0').replace(two, one).replace('\0', two));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('A[^a] B[^b] C[^b].\n\n[^a]: Two.\n\n[^b]: One.\n');
+  });
+
   test('are left as they were, not another note\'s, where it was deleted', async () => {
     const deleted = PAPER.replace('b[^b]', 'b').replace('\n[^b]: Note b.\n', '');
     expect(await saved([A], xml => xml.replace(/<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s, ''))).toBe(deleted);
@@ -398,6 +412,10 @@ describe('a note and what refers to it again', () => {
   test('go to the note they went to, not one someone added right before it, where notes have no mark of their own', async () => {
     const renumbered = (xml: string) => xml.replace(/(<w:footnote(?:Reference)? w:id=")1"/g, '$12"');
     expect(await unmarkedNotes('One[^a] again[^a].\n\n[^a]: Original.\n', xml => renumbered(xml).replace(/(?=<w:footnote w:id="2")/, note(1, '', 'New.')), xml => renumbered(xml).replace(/(?=<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference)/s, reference(1))))
+      .toBe('One[^1][^a] again[^a].\n\n[^1]: New.\n\n[^a]: Original.\n');
+    // Nor where LibreOffice put the bookmark around the note's number in its text
+    const inText = (xml: string) => xml.replace(/(<w:bookmarkStart [^>]*"_Ref[^>]*>)(.*?)(<w:bookmarkEnd [^>]*>)/s, '$2$1$3');
+    expect(await unmarkedNotes('One[^a] again[^a].\n\n[^a]: Original.\n', xml => inText(renumbered(xml)).replace(/(?=<w:footnote w:id="2")/, note(1, '', 'New.')), xml => renumbered(xml).replace(/(?=<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference)/s, reference(1))))
       .toBe('One[^1][^a] again[^a].\n\n[^1]: New.\n\n[^a]: Original.\n');
     // An empty run is nothing between a mark and its note
     const paper = 'One[^a] two[^b] done.\n\n[^a]: Note a.\n\n[^b]: Note b.\n';
