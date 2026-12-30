@@ -82,6 +82,16 @@ describe('a change tracked in Word in a caption', () => {
     expect(markdown.replace(/ \([^)]*\)\}/g, '}')).toBe(paper.replace('Rates by age.', '{++Mean ++}{@Ann}{++yearly ++}{@Bo}Rates by age.'));
   });
 
+  test('a comment after one that takes in that space isn\'t in it, so it stays where the change is rejected', async () => {
+    const paper = PAPER + '\nMore {==here==}{>>Why?<<}.\n';
+    const anchor = /<w:commentRangeStart [^>]*\/>|<w:commentRangeEnd [^>]*\/>|<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:commentReference [^>]*\/><\/w:r>/g;
+    const { markdown } = await edited(xml => {
+      const caption = captionWith(xml, 'Rates by age.'), comment = xml.match(anchor)!.join('');
+      return xml.replace(anchor, '').replace(caption, () => caption.replace(/<w:r><w:t[^>]*>: (?:<\/w:t><\/w:r><w:r><w:t[^>]*>)?Rates by age\.<\/w:t><\/w:r>/, () => run(':') + added(' Mean') + comment + run(' Rates by age.')));
+    }, paper);
+    expect(markdown).toBe(paper.replace('Rates by age.', '{++Mean ++}{#1}{/1}Rates by age.').replace('{#fig-age}\n', '{#fig-age}\n\n{#1>>Why?<<}\n').replace('{==here==}{>>Why?<<}', 'here'));
+  });
+
   test('one that would leave none there, once accepted, is in the text Word has', async () => {
     const { markdown } = await besideColon(deleted(' Rates') + added('Counts') + run(' by age.'));
     expect(markdown).toContain('![Rates by age.](b.png)\n\nFigure 2:{~~ Rates~>Counts~~} by age.\n');

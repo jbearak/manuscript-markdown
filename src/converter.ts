@@ -11957,7 +11957,8 @@ function readCaptions(
     const space = (items[first] as TextItem).text.slice(0, length);
     const plain: ContentItem = { type: 'text', text: space, formatting: DEFAULT_FORMATTING, commentIds: new Set() };
     const out = [...items.slice(0, first), plain];
-    let last: ContentItem | undefined;
+    // The last item of a change, and where it ends in `out`
+    let last: ContentItem | undefined, end = out.length;
     for (let k = first; k < items.length; k++) {
       const item = items[k];
       // A comment on no text is in none of them
@@ -11966,15 +11967,16 @@ function readCaptions(
         continue;
       }
       if (last && revisionOf(item) && revisionsEqual(revisionOf(item), revisionOf(last))) {
-        out.push(last = item);
+        end = out.push(last = item);
         continue;
       }
       if (item.type !== 'text' || item.value || !item.text.startsWith(space)) return undefined;
-      if (last) out.push({ ...plain, revision: revisionOf(last), commentIds: (last as TextItem).commentIds } as ContentItem);
+      if (last) out.splice(end, 0, { ...plain, revision: revisionOf(last), commentIds: (last as TextItem).commentIds } as ContentItem);
       const text = item.text.slice(space.length);
       if (text || item.commentIds.size > 0) out.push({ ...item, text, ...text ? {} : { revision: undefined } });
       if (!item.revision) return [...out, ...items.slice(k + 1)];
       last = item;
+      end = out.length;
     }
     return out;
   }
@@ -13400,11 +13402,12 @@ function resolveBareLinks(markdown: string, cell = false, beforeMath = false): s
   for (let k = count - 1; k >= 0; k--) {
     if (paperKnown) parts[4 * k + 4] = noteAsText(parts[4 * k + 4]);
     const [before, link, address, closer, after] = parts.slice(4 * k, 4 * k + 5);
-    // The text after it, to a space, or through the next link if there's none
-    const space = after.search(/\s/);
-    let head = space >= 0 ? after.slice(0, space + 1)
-      : k + 1 < count && nextHead !== undefined ? after + chosen[k + 1] + nextHead
-        : k + 1 < count ? undefined : after;
+    // The text after it, to a space, or through the next link if there's none,
+    // but for who made a change there, which goes after the change
+    const text = after.replace(/\{\u0010[^\u0012]*\u0012\}/g, ''), space = text.search(/\s/); // eslint-disable-line no-control-regex
+    let head = space >= 0 ? text.slice(0, space + 1)
+      : k + 1 < count && nextHead !== undefined ? text + chosen[k + 1] + nextHead
+        : k + 1 < count ? undefined : text;
     if (head !== undefined && head.length > BARE_LINK_CONTEXT) head = undefined;
     nextHead = head;
     // A ! before it, escaped for the link's [, which keeps the address from
@@ -13782,10 +13785,11 @@ function withSeamsClosed(markdown: string): string {
     const before = markdown.slice(0, seam), after = markdown.slice(seam + 1);
     const closer = before.slice(-3), start = before.lastIndexOf('{' + closer.slice(0, 2));
     const type = after.slice(1, 3), last = after.indexOf(type + '}', 3) + 3;
-    if (start !== -1 && last > 2) {
-      const header = (span: string) => /^\{(?:\+\+|--)((?:\{\u0010[^\u0012]*\u0012\})?)/.exec(span)![1]; // eslint-disable-line no-control-regex
-      const first = before.slice(start), second = after.slice(0, last);
-      const credit = header(first), old = first.slice(3 + credit.length, -3), text = second.slice(3 + header(second).length, -3);
+    // A change after a replacement this made stays apart
+    const header = (span: string) => /^\{(?:\+\+|--)((?:\{\u0010[^\u0012]*\u0012\})?)/.exec(span)?.[1]; // eslint-disable-line no-control-regex
+    const first = before.slice(start), second = after.slice(0, last), credit = header(first), nextCredit = header(second);
+    if (start !== -1 && last > 2 && credit !== undefined && nextCredit !== undefined) {
+      const old = first.slice(3 + credit.length, -3), text = second.slice(3 + nextCredit.length, -3);
       const one = closer.slice(0, 2) === type ? '{' + type + credit + old + text + type + '}' : '{~~' + credit + old + '~>' + text + '~~}';
       if (inlineReading(one).read === inlineReading(first + second).read) {
         markdown = before.slice(0, start) + one + after.slice(last);

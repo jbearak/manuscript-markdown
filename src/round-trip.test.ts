@@ -199,6 +199,23 @@ describe('an edit in Word changes only what was edited', () => {
       .toBe(paper.replace('The end.', 'The {++very ++}{--end--}.'));
   });
 
+  it('a word replaced by two equations with changes tracked', async () => {
+    const paper = 'See rates and $x$ here.\n', by = ' w:id="901" w:author="Bo" w:date="2024-05-06T07:08:00Z">';
+    const markdown = await back(await edited(await toWord(paper), xml => {
+      const equation = xml.match(/<m:oMath>.*?<\/m:oMath>/s)![0];
+      return xml.replace(/<w:r><w:t[^>]*>See rates and <\/w:t><\/w:r>/, () => '<w:r><w:t xml:space="preserve">See </w:t></w:r><w:del' + by + '<w:r><w:delText>rates</w:delText></w:r></w:del><w:ins' + by + equation + equation + '</w:ins><w:r><w:t xml:space="preserve"> and </w:t></w:r>');
+    }));
+    expect(markdown).toBe('See {~~rates~>$x$~~}{++$x$++} and $x$ here.\n');
+    expect(await back(await toWord(markdown))).toBe(markdown);
+  });
+
+  it('a comma deleted with changes tracked, after an address, where changes say who made them', async () => {
+    const paper = 'See https://e.com/b, y {++a++}{@Ann}.\n';
+    const deleted = '<w:del w:id="901" w:author="Bo"><w:r><w:delText>,</w:delText></w:r></w:del>';
+    expect(await back(await edited(await toWord(paper), xml => xml.replace(/<w:r><w:t[^>]*>, y <\/w:t><\/w:r>/, () => deleted + '<w:r><w:t xml:space="preserve"> y </w:t></w:r>'))))
+      .toBe('See [https://e.com/b](https://e.com/b){--,--}{@Bo} y {++a++}{@Ann}.\n');
+  });
+
   it('text added with changes tracked, before emphasis in other forms', async () => {
     const paper = 'Alpha __beta__ and <i>gamma</i>, **{++delta++}**, _x_ *y* **z**.\n';
     const change = '<w:ins w:id="901" w:author="Bo" w:date="2024-05-06T07:08:00Z"><w:r><w:t xml:space="preserve">New </w:t></w:r></w:ins>';
