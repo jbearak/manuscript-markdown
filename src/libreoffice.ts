@@ -119,7 +119,9 @@ const isBookmark = (node: XmlNode): boolean => node['w:bookmarkStart'] !== undef
 /** Whether `node` is a bookmark's or an empty run, in a tracked change or not */
 const holdsNothing = (node: XmlNode): boolean => isBookmark(node) || isEmptyRun(node);
 
-const isCommentEnd = (node: XmlNode): boolean => node['w:commentRangeEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).some(child => child['w:commentReference'] !== undefined);
+/** Whether `node` is a comment's end or its reference, in a tracked change or not */
+const isCommentEnd = (node: XmlNode): boolean => node['w:commentRangeEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).some(child => child['w:commentReference'] !== undefined)
+  || changedIn(node).length > 0 && changedIn(node).every(isCommentEnd);
 /** Whether `node` is a run in the style of the link before it, or holds
  *  nothing but such runs. One with nothing in it is before an equation in
  *  the link. */
@@ -197,6 +199,15 @@ function linkEnd(nodes: XmlNode[], from: number, style: string): number {
   return end;
 }
 
+/** Whether `held`, what a link holds, is text that isn't in one: LibreOffice
+ *  has a style on all of a link's text, but where someone deletes that, it
+ *  still writes the link, around the text after it, or what they typed, which
+ *  has code's style where that was code */
+const isAfterDeletedLink = (held: XmlNode[]): boolean => {
+  const pieces = withoutChanges(held).filter(node => !holdsNothing(node) && !isCommentEdge(node) && !isOfField(node));
+  return pieces.length > 0 && pieces.every(node => isText(node) && ['', 'codechar'].includes(styleOf(node).toLowerCase()));
+};
+
 /** The bookmark (see linkTextName) around the text of a link: its ID, where
  *  one starts in its `lead`, or right before it, which is at `start` of
  *  `before`, and doesn't end there, as that of a link someone deleted does */
@@ -223,9 +234,9 @@ function linkTextEnd(nodes: XmlNode[], from: number, bookmark: string | undefine
   let end = from;
   while (end < nodes.length && !isEnd(nodes[end])) {
     if (nodes[end]['w:hyperlink'] !== undefined || characterOf(nodes[end]) === 'begin') {
-      const next = nodes[end]['w:hyperlink'] !== undefined ? asXmlNodes(nodes[end]['w:hyperlink']) : nodes.slice(end);
-      const text = next.findIndex(node => !holdsNothing(node) && !isCommentEdge(node) && !isOfField(node));
-      return next.slice(0, text === -1 ? next.length : text).some(isEnd) ? end : -1;
+      const isLink = nodes[end]['w:hyperlink'] !== undefined, next = isLink ? asXmlNodes(nodes[end]['w:hyperlink']) : nodes;
+      for (let k = isLink ? 0 : end; k < next.length && (holdsNothing(next[k]) || isCommentEdge(next[k]) || isOfField(next[k])); k++) if (isEnd(next[k])) return end;
+      return -1;
     }
     end++;
   }
@@ -251,6 +262,10 @@ function withLinksApart(nodes: XmlNode[]): XmlNode[] {
     const inner = asXmlNodes(nodes[k]['w:hyperlink']).findIndex(node => node['w:hyperlink'] !== undefined);
     if (inner !== -1) spliceAll(nodes, k + 1, 0, asXmlNodes(nodes[k]['w:hyperlink']).splice(inner));
     const held = asXmlNodes(nodes[k]['w:hyperlink']);
+    if (isAfterDeletedLink(held)) {
+      pushAll(out, held);
+      continue;
+    }
     let last = out.length - 1;
     while (last >= 0 && isBookmark(out[last])) last--;
     const isAfterLink = last >= 0 && (out[last]['w:hyperlink'] !== undefined || characterOf(out[last]) === 'end');
@@ -307,6 +322,14 @@ function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNo
     else if (type === 'separate' && depth === 1) from = out.length + 1;
     else if (depth === 1 && from === -1 && nodes[k]['w:r'] !== undefined) instruction += instructionIn(nodes[k]);
     if (type === 'end' && depth > 0 && --depth === 0 && from !== -1 && /^\s*HYPERLINK\s/.test(instruction)) {
+      // In a deletion, the first run can be in the next link too
+      let first = from;
+      while (first < out.length && (holdsNothing(out[first]) || isCommentEdge(out[first]))) first++;
+      if (out[first]?.['w:hyperlink'] !== undefined) spliceAll(out, first, 1, asXmlNodes(out[first]['w:hyperlink']));
+      if (isAfterDeletedLink(out.slice(from))) {
+        spliceAll(out, begin, from - begin, out.slice(begin, from).filter(isBookmark));
+        continue;
+      }
       const style = linkStyleOf(out.slice(from)), bookmark = linkTextOf(out.slice(from), out, from);
       const end = Math.max(linkEnd(nodes, k + 1, style), linkTextEnd(nodes, k + 1, bookmark, node => isLinkText(node, style)) ?? nodes.length);
       const held = [...out.splice(from), ...nodes.slice(k + 1, end)];

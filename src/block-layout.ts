@@ -260,6 +260,9 @@ export interface DocumentLayout {
   file?: FileForm;
   /** Changes in it are credited, so one from Word is too */
   credits?: true;
+  /** Its notes have marks of their own (see noteMarkName), so one without is
+   *  one someone added */
+  notes?: true;
   /** The include shortcodes Word has as comments, in turn */
   shortcodes?: string[];
   /** Equations, citations, links and images as the paper writes them, where
@@ -523,9 +526,9 @@ export function readDocumentLayout(json: string): DocumentLayout | undefined {
       && Object.values(read.comments.prints ?? {}).every(print => matches(print, /^[a-z\d]{10}$/)))) return undefined;
     if (!Array.isArray(read.blocks) || read.end !== undefined && !isGap(read.end) || !(read.written ?? []).every(text => typeof text === 'string')) return undefined;
     if (!read.blocks.every(isBlockLayout)) return undefined;
-    const { emphasis, bullet, delimiter, bareChanges, credits } = read;
+    const { emphasis, bullet, delimiter, bareChanges, credits, notes } = read;
     if (emphasis !== undefined && !(isRecord(emphasis) && [undefined, '_'].includes(emphasis.italic as undefined) && [undefined, '__'].includes(emphasis.bold as undefined))
-      || ![undefined, '*', '+'].includes(bullet) || ![undefined, ')'].includes(delimiter) || ![undefined, true].includes(bareChanges) || ![undefined, true].includes(credits)) return undefined;
+      || ![undefined, '*', '+'].includes(bullet) || ![undefined, ')'].includes(delimiter) || ![undefined, true].includes(bareChanges) || ![undefined, true].includes(credits) || ![undefined, true].includes(notes)) return undefined;
     if (read.shortcodes !== undefined && !(Array.isArray(read.shortcodes) && read.shortcodes.every(text => typeof text === 'string' && !/[\r\n]/.test(text) && !!includeShortcode(text)))) return undefined;
     if (read.file !== undefined && !isFileForm(read.file)) return undefined;
     if (read.dates !== undefined && !Object.values(read.dates).every(date => typeof date === 'string' && /^[^\r\n(){}|<>]*$/.test(date))) return undefined;

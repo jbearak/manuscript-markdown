@@ -3933,7 +3933,11 @@ function withLineEnds(markdown: string, prefix = '', ownJoins?: string[], afterE
   // and a fence that ends the paragraph opens no equation, nor does a LaTeX
   // environment beside a fence that doesn't
   const isInSpan = paperKnown ? criticSpansIn(markdown) : () => false;
-  const opensSpan = (before: string, starts: boolean) => OPENS_SPAN.test(before) && !(goesOn && starts);
+  const opensSpan = (at: number) => {
+    // Its author's name is right after the opener until it's written
+    const opener = markdown.slice(Math.max(0, at - 2), at) === '\u0012}' ? markdown.lastIndexOf('{\u0010', at) : at;
+    return OPENS_SPAN.test(markdown.slice(Math.max(0, opener - 3), opener)) && !(goesOn && opener === 3);
+  };
   const opensNoEquation = (line: string, isLast: boolean) => paperKnown && (isLast && !beforeEquation && line.trimEnd() === MATH_FENCE || line.startsWith('\\begin{') && holdsLoneFence(markdown));
   if (ownJoins) {
     let joins = ownJoins;
@@ -3996,7 +4000,7 @@ function withLineEnds(markdown: string, prefix = '', ownJoins?: string[], afterE
         const isRuleOfNone = line[0] === '|' && k > 0 && columnOf(/[^\n]*$/.exec(joined[k - 1])![0]) < prefix.length;
         // Raw HTML's line end is no line break, though Word has it as one
         // Right after a change's opener it would end a paragraph
-        const fits = !breaks && !opensSpan(markdown.slice(Math.max(0, start - 3), start), start === 3) && !(out.length < 200 && isTagAlone(out + markdown.slice(at, start))) && (hard === isHard || hard && /[^\\]>$/.test(markdown.slice(start - 2, start)) && line[0] === '<') && (/^[^ \t\r\n]/.test(line) || beforeEquation && k === ends.length - 1 && !line || !line && isInSpan(start) && !startsInChange(markdown, start)) && (hard && joined[k][0] === '\\' || (start > 0 ? !/[ \r\n]/.test(markdown[start - 1]) && !(markdown[start - 1] === SOFT_LINE_END && !(isInSpan(start) && !startsInChange(markdown, start))) || at === start && out.endsWith('>') : afterEquation)) && (isInSpan(start) || opensNoEquation(line, k === ends.length - 1) || !(indent < prefix.length ? !isRuleOfNone && endsItemBefore(line, above) : indent < prefix.length + 4 && interruptsParagraph(line, above)));
+        const fits = !breaks && !opensSpan(start) && !(out.length < 200 && isTagAlone(out + markdown.slice(at, start))) && (hard === isHard || hard && /[^\\]>$/.test(markdown.slice(start - 2, start)) && line[0] === '<') && (/^[^ \t\r\n]/.test(line) || beforeEquation && k === ends.length - 1 && !line || !line && isInSpan(start) && !startsInChange(markdown, start)) && (hard && joined[k][0] === '\\' || (start > 0 ? !/[ \r\n]/.test(markdown[start - 1]) && !(markdown[start - 1] === SOFT_LINE_END && !(isInSpan(start) && !startsInChange(markdown, start))) || at === start && out.endsWith('>') : afterEquation)) && (isInSpan(start) || opensNoEquation(line, k === ends.length - 1) || !(indent < prefix.length ? !isRuleOfNone && endsItemBefore(line, above) : indent < prefix.length + 4 && interruptsParagraph(line, above)));
         out += markdown.slice(at, start) + (fits ? joined[k] : hard ? '\\\n' + markdown.slice(after, next) : SOFT_LINE_END);
         at = next;
       });
@@ -4015,7 +4019,7 @@ function withLineEnds(markdown: string, prefix = '', ownJoins?: string[], afterE
     let slashes = 0;
     while (lines[k - 1][lines[k - 1].length - 1 - slashes] === '\\') slashes++;
     const isText = paperKnown ? /^[^ \t\r\n]/ : /^\S/;
-    const ends = !(paperKnown && (k === 1 && isTagAlone(lines[0]) || opensSpan(lines[k - 1].slice(-3), k === 1 && lines[0].length === 3))) && (isText.test(line) || !line && isInOwnSpan(at) && !startsInChange(markdown, at)) && (/^[^ \r\n]/.test(lines[k - 1].slice(-1)) || !lines[k - 1] && (afterEquation && k === 1 || isInOwnSpan(at) && !startsInChange(markdown, at))) && slashes % 2 === 0 && (isInOwnSpan(at) || opensNoEquation(line, k === lines.length - 1) || !interruptsParagraph(line, () => lines[k - 1].slice(lines[k - 1].lastIndexOf('\n') + 1)));
+    const ends = !(paperKnown && (k === 1 && isTagAlone(lines[0]) || opensSpan(at))) && (isText.test(line) || !line && isInOwnSpan(at) && !startsInChange(markdown, at)) && (/^[^ \r\n]/.test(lines[k - 1].slice(-1)) || !lines[k - 1] && (afterEquation && k === 1 || isInOwnSpan(at) && !startsInChange(markdown, at))) && slashes % 2 === 0 && (isInOwnSpan(at) || opensNoEquation(line, k === lines.length - 1) || !interruptsParagraph(line, () => lines[k - 1].slice(lines[k - 1].lastIndexOf('\n') + 1)));
     out += (ends ? '\n' + prefix : ' ') + lines[k];
   }
   return out;
@@ -5836,14 +5840,14 @@ export async function extractFootnoteCrossRefMapping(data: Uint8Array | JSZip): 
  *  adds one, and LibreOffice whenever it saves: which each is now, by the ID
  *  it had, and which has each other bookmark. A note's own mark says so. The
  *  mark before its reference does where it has none, as when someone typed a
- *  note over, and in a file of an earlier export. */
-async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBookmark: Map<string, string>; hasNotes: boolean }> {
+ *  note over, and in a file of an earlier export. `isMarked` is whether a note
+ *  in neither is one someone added, and one that's missing was deleted. */
+async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBookmark: Map<string, string>; isMarked: boolean }> {
   const byId = new Map<string, string>(), byBookmark = new Map<string, string>(), unmarked = new Set<string>();
-  // How many suffixes the mark of each has. A copy someone pasted in
-  // LibreOffice has the mark too, with one more than the original, and as it
-  // opens a file, it adds one in every note but the first. So of two, the
-  // original's has fewer, and the first note is one only where it has none.
-  const suffixesOf = new Map<string, number>();
+  // Those with the mark of each, as a copy someone pasted in LibreOffice has
+  // it too, and how many suffixes it has there: one more than the original's,
+  // and as LibreOffice opens a file, it adds one in every note but the first
+  const marked = new Map<string, { note: string; suffixes: number }[]>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
     let note = '', first = '';
     for (const [, kind, attributes, name] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)/g)) {
@@ -5854,36 +5858,62 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
         else unmarked.add(note);
         first ||= note;
       } else if (note) {
-        const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0, own = suffixes > 0 && note === first ? Infinity : suffixes;
+        const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0;
         if (id === undefined) byBookmark.set(name, note);
-        else if (own < (suffixesOf.get(id) ?? Infinity) || !byId.has(id)) {
-          suffixesOf.set(id, own);
-          byId.set(id, note);
+        // An original that's first now has the one it got before that at most
+        else {
+          if (!marked.has(id)) marked.set(id, []);
+          marked.get(id)!.push({ note, suffixes: note === first && suffixes > (id === '1' ? 0 : 1) ? Infinity : suffixes });
         }
       }
     }
   }
-  const hasNotes = unmarked.size > 0;
-  for (const note of byId.values()) unmarked.delete(note);
-  const stored = unmarked.size > 0 ? await extractChunkedCustomProp(zip, LAYOUT_PROPERTY) : null, layout = stored ? readDocumentLayout(stored) : undefined;
-  if (!layout) return { byId, byBookmark, hasNotes };
-  const ids = new Map([...await extractFootnoteIdMapping(zip) ?? []].map(([id, label]) => [label, id]));
-  for (const path of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
+  const hasNotes = unmarked.size > 0, isCopied = [...marked.values()].some(notes => notes.length > 1);
+  for (const { note } of [...marked.values()].flat()) unmarked.delete(note);
+  const stored = isCopied || unmarked.size > 0 ? await extractChunkedCustomProp(zip, LAYOUT_PROPERTY) : null, layout = stored ? readDocumentLayout(stored) : undefined;
+  // The marks before notes' references, by the note's ID, and those notes, in
+  // turn, in each stretch of a paragraph with nothing else in it
+  const stretches: Array<Array<{ id: string } | string>> = [];
+  // And where the paper's own mark of each is, which a copy's has a suffix over
+  const own = new Map<string, [stretch: Array<{ id: string } | string>, at: number]>();
+  if (layout) {
+    const ids = new Map([...await extractFootnoteIdMapping(zip) ?? []].map(([id, label]) => [label, id]));
+    for (const path of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
+      stretches.push([]);
+      for (const [, name, kind, note] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(?:bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["'](_MdWritten[^"']*)|(?:p|t|delText|drawing|oMath)[\s>]|(footnote|endnote)Reference\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*))/g)) {
+        const stretch = stretches[stretches.length - 1];
+        if (kind) stretch.push(kind + ':' + xmlNumberId(note));
+        else if (name) {
+          const label = partsOf<[string]>(writtenOfMark(asExported(name), layout), 's')?.[0];
+          if (label === undefined) continue;
+          const id = ids.get(label) ?? label;
+          if (name === asExported(name)) own.set(id, [stretch, stretch.length]);
+          stretch.push({ id });
+        } else if (stretch.length > 0) stretches.push([]);
+      }
+    }
+  }
+  for (const [id, notes] of marked) {
+    // The original of those is the one after the paper's own mark, or has the
+    // fewest suffixes, and is the last with as many, as a copy that was the
+    // first note has one fewer for each time the file was opened
+    const [stretch, at] = own.get(id) ?? [[], 0], after = notes.length === 1 ? [] : notes.filter(({ note }) => stretch.includes(note, at));
+    byId.set(id, (after.length > 0 ? after : notes).reduce((best, next) => next.suffixes <= best.suffixes ? next : best).note);
+  }
+  for (const stretch of stretches) {
     let before: string[] = [];
-    for (const [, name, kind, note] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(?:bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["'](_MdWritten[^"']*)|(?:t|delText|drawing|oMath)[\s>]|(footnote|endnote)Reference\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*))/g)) {
-      const key = kind + ':' + xmlNumberId(note ?? '');
-      if (name) before.push(name);
-      else if (!kind) before = [];
-      else if (unmarked.has(key)) {
+    for (const part of stretch) {
+      if (typeof part === 'object') before.push(part.id);
+      else if (unmarked.has(part)) {
         // Past any other note's reference, which someone put between them
-        const labels = before.flatMap(mark => partsOf<[string]>(writtenOfMark(asExported(mark), layout), 's') ?? []);
-        const id = labels.map(label => ids.get(label) ?? label).find(id => !byId.has(id));
-        if (id !== undefined) byId.set(id, key);
+        const id = before.find(id => !byId.has(id));
+        if (id !== undefined) byId.set(id, part);
         before = [];
       }
     }
   }
-  return { byId, byBookmark, hasNotes };
+  // With none of its marks left, another program may have dropped them all
+  return { byId, byBookmark, isMarked: byId.size > 0 || !hasNotes || !!layout?.notes && own.size > 0 };
 }
 
 // What the ID of a note export wrote has before it where the note was deleted
@@ -5892,9 +5922,9 @@ const DELETED = 'deleted';
 async function notesByBookmark(zip: JSZip): Promise<Map<string, string> | null> {
   const mapping = await extractFootnoteCrossRefMapping(zip);
   if (!mapping?.size) return mapping;
-  const { byId, byBookmark, hasNotes } = await notesNow(zip);
+  const { byId, byBookmark, isMarked } = await notesNow(zip);
   for (const [name, note] of mapping) {
-    mapping.set(name, byId.get(note.slice(note.indexOf(':') + 1)) ?? byBookmark.get(name) ?? (byId.size > 0 || !hasNotes ? note.replace(':', ':' + DELETED) : note));
+    mapping.set(name, byId.get(note.slice(note.indexOf(':') + 1)) ?? byBookmark.get(name) ?? (isMarked ? note.replace(':', ':' + DELETED) : note));
   }
   return mapping;
 }
@@ -10862,7 +10892,8 @@ export async function extractDocumentContent(
           // If walking this paragraph's children entered a bibliography field
           // (i.e. the field-begin + separate markers were in this paragraph),
           // remove the para we just pushed — it would become a trailing blank line.
-          if (inBibliographyField && needsPara && target.length > targetLenBeforePara) {
+          // Not of text before the field, as where someone deleted the break between.
+          if (inBibliographyField && needsPara && target.length > targetLenBeforePara && !hasText) {
             target.splice(targetLenBeforePara, 1);
           } else if (emptyMarked && target.length === 0) {
             // An empty first paragraph whose mark is tracked gets an item
@@ -12643,9 +12674,10 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       if (item.type === 'citation') {
         if (item.pandocKeys.join('; ') !== imported || textAfter !== undefined && !withoutTextAfter(content, k, ' ' + textAfter)) continue;
         item.pandocKeys = pandocKeys;
-      } else if (/(?:^|[^\p{L}\p{N}])@/u.test(imported) && item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
+      } else if (/(?:^| )-?@/.test(imported) && !source.replace(/^\(<?/, '(').startsWith('(' + imported) && item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
         // One whose entries the bibliography hasn't, which Word has as text,
-        // after any typed right before it
+        // after any typed right before it, and not the address of a link
+        // someone deleted
         const { commentIds, revision, formatting } = item, at = item.text.indexOf('[' + imported + ']');
         const alone = EMPHASES.filter(style => formatting[style]);
         const beside = (own: string): ContentItem[] => own ? [{ ...item, text: own, writtenMark: undefined }] : [];
@@ -26231,7 +26263,7 @@ async function convertDocxWith(
     // A stored label is used only where it reads back as one (see
     // footnoteRefAt), which also keeps HTML out of a reference in a cell
     // Export omits the mapping when all original labels equal Word IDs.
-    const stored = noteLabels.size > 0 ? noteLabels.get(key) : footnoteIdMapping ? footnoteIdMapping.get(ref.noteId)
+    const stored = exportedNotes.isMarked ? noteLabels.get(key) : footnoteIdMapping ? footnoteIdMapping.get(ref.noteId)
       : reservedLabels.has(ref.noteId) ? ref.noteId : undefined;
     const mappedLabel = stored && /^[a-zA-Z0-9_-]+$/.test(stored) ? stored : undefined;
     let label: string;
@@ -26329,7 +26361,7 @@ async function convertDocxWith(
     pipeTableMaxLineWidth: resolvedPipeTableMaxLineWidth,
     gridTableMaxLineWidth: resolvedGridTableMaxLineWidth,
     commentIdMapping: new Map([...commentIdMapping ?? [], ...captionsRead.commentIds ?? []]),
-    notes: notesMap.size > 0 ? { map: notesMap, assignedLabels, lostInEmbeds } : undefined,
+    notes: assignedLabels.size > 0 ? { map: notesMap, assignedLabels, lostInEmbeds } : undefined,
     codeBlockLangs: codeBlockLangMapping,
     noteCodeBlockStarts,
     blockquoteGaps: byReadGroup(blockquoteGapMapping, quoteGroups, 'between', derivedBlockquoteGaps) ?? derivedBlockquoteGaps,

@@ -3030,7 +3030,7 @@ function layoutProps(state: DocxGenState): CustomPropEntry[] {
     return id !== undefined && commentIds.has(id);
   });
   const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name])), state.consecutiveReplyParaIds), { end, usualEnd, ...own } = document;
-  const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
+  const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...state.footnoteEntries.length > 0 ? { notes: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
     const block = JSON.parse(key) as BlockLayout;
     const own = { ...block, ...block.above ? { above: placed(block.above) } : {}, ...block.below ? { below: placed(block.below) } : {} };
     // One import would refuse goes, as it refuses all with it
