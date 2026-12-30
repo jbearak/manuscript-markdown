@@ -114,9 +114,6 @@ describe('a change tracked in Word in a caption', () => {
     }
     const equation = diagram.replace(' by {++age group++}{@Ann}', ' $x{++y++}{@Ann}$');
     expect((await edited(xml => xml.replace('w:author="Ann"', 'w:author="Bo"'), equation)).markdown).toBe(equation.replace('@Ann', '@Bo'));
-    // And a highlight someone puts on one
-    const highlighted = await edited(xml => xml.replace(/(<m:r>(?:<m:rPr>.*?<\/m:rPr>)?)(?:<w:rPr>.*?<\/w:rPr>)?/s, '$1<w:rPr><w:highlight w:val="yellow"/></w:rPr>'), diagram.replace(' by {++age group++}{@Ann}', ' $x$ __by__'));
-    expect(highlighted.markdown).toContain("fig-cap: 'Rates ==$x$== **by**'");
     // And how the paper writes the rest, where nobody changed it
     for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++} ==}[@smith2020;@doe2021]', '{==a $x$ ==}{==[@smith2020]==}', 'A ==$x = y$== __b__', '==$\\frac{a}{b}$=={green} {++==$z$==++}', '{~~a~>b~~} ~~$2$~~$3$', '[l][r] {++n++}']) {
       const paper = diagram.replace('Rates by {++age group++}{@Ann}', caption) + (caption.includes('[r]') ? '\n[r]: https://e.com/a\n' : '');

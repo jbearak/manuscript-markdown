@@ -11480,7 +11480,7 @@ function takesCaption(item: ContentItem | undefined, imageFormatMapping: Map<str
 }
 
 type CaptionPiece = ({ text: string; formatting?: Partial<RunFormatting>; value?: true }
-  | { latex: string; highlight?: string } | { citation: string; highlight?: string }) & { href?: string; revision?: string };
+  | { latex: string } | { citation: string }) & { href?: string; revision?: string };
 
 /** A caption's text, its runs as export writes them or import reads them,
  *  for one to be compared with the other, as Word shows it: each piece of
@@ -11531,9 +11531,8 @@ const changedLatex = (parts: MdRun['mathParts']): string | undefined => parts &&
 /** A run of export's as pieces of a caption's text (see captionTextShape),
  *  one undefined for what a caption's text can't have. A tracked change's
  *  are its deleted side's, then its inserted one's. `around` is the change
- *  or the highlight it's in. With `isExact`, each has who made its change,
- *  and an equation or a citation the highlight it's in. */
-function exportedCaptionPieces(run: MdRun, isExact = false, around?: MdRun & { change?: RevisionInfo['type'] }): (CaptionPiece | undefined)[] {
+ *  or the highlight it's in. With `credited`, each has who made its change. */
+function exportedCaptionPieces(run: MdRun, credited = false, around?: MdRun & { change?: RevisionInfo['type'] }): (CaptionPiece | undefined)[] {
   const revision = around?.change;
   // The formatting around it, and its own
   const formatting: Partial<RunFormatting> = around ? {
@@ -11544,16 +11543,15 @@ function exportedCaptionPieces(run: MdRun, isExact = false, around?: MdRun & { c
   } : run;
   const href = run.href ?? around?.href;
   const inner = (runs: MdRun[] | undefined, inside: Partial<MdRun> & { change?: RevisionInfo['type'] }) =>
-    (runs ?? [undefined]).flatMap(one => one ? exportedCaptionPieces(one, isExact, { ...around, ...run, ...formatting, href, ...inside }) : [undefined]);
+    (runs ?? [undefined]).flatMap(one => one ? exportedCaptionPieces(one, credited, { ...around, ...run, ...formatting, href, ...inside }) : [undefined]);
   if (!revision && run.type === 'critic_del') return inner(run.innerRuns, { change: 'deletion' });
   if (!revision && run.type === 'critic_add') return inner(run.innerRuns, { change: 'addition' });
   if (!revision && run.type === 'critic_sub') return [...inner(run.oldRuns, { change: 'deletion' }), ...inner(run.newRuns, { change: 'addition' })];
   if (run.type === 'critic_highlight') return inner(run.innerRuns, { highlight: true, author: around?.author, date: around?.date });
   if (run.type === 'comment_range_start' || run.type === 'comment_range_end') return [];
-  const change = revision ? { revision: isExact ? revision + JSON.stringify([around.author, around.date]) : revision } : {};
-  const shown = isExact && formatting.highlight ? { highlight: formatting.highlightColor ?? 'yellow' } : {};
-  if (run.type === 'citation' && revision !== 'deletion') return [{ citation: citationAsRead(run.text), ...shown, ...change }];
-  if (run.type === 'math' && !run.display) return [{ latex: (isExact && run.mathParts ? JSON.stringify(run.mathParts) : changedLatex(run.mathParts)) ?? run.text, href, ...shown, ...change }];
+  const change = revision ? { revision: credited ? revision + JSON.stringify([around.author, around.date]) : revision } : {};
+  if (run.type === 'citation' && revision !== 'deletion') return [{ citation: citationAsRead(run.text), ...change }];
+  if (run.type === 'math' && !run.display) return [{ latex: (credited && run.mathParts ? JSON.stringify(run.mathParts) : changedLatex(run.mathParts)) ?? run.text, href, ...change }];
   if (run.type === 'softbreak' && !run.criticParagraphBreak) return [{ text: ' ', ...change }];
   // A deleted citation is text in Word, and a note's reference (see
   // captionFallbackText in md-to-docx.ts)
@@ -12237,19 +12235,14 @@ function readCaptions(
   /** A diagram's caption as its fence's options had it, where Word shows it
    *  alike, so its fig-cap stays as written (see withFigureOptions), with
    *  each change, an equation's too, by who made it, as far as import's own
-   *  form of it tells, and no highlight Word alone has on an equation or a
-   *  citation */
+   *  form of it, `own`, tells */
   const captionInFence = (image: ContentItem & { type: 'image' }, text: CaptionText): string | undefined => {
     const written = image.diagram && diagramFigure(image.diagram.code).caption;
     if (written === undefined || text.commentIds?.size) return undefined;
     const was = figureImageRun(written, 'fig-x', written.includes(']') ? definitions : undefined)?.figure?.captionRuns;
     if (!was || !readsBack(was, text)) return undefined;
-    const exactly = (runs: MdRun[]) => runs.flatMap(run => exportedCaptionPieces(run, true));
-    const lit = exactly(was).flatMap(piece => piece && !('text' in piece) ? [piece.highlight] : []);
-    const inWord = text.items.filter(item => item.type === 'math' || item.type === 'citation' && item.revision?.type !== 'deletion');
-    if (inWord.some((item, k) => highlightColorOf(item) && !lit[k])) return undefined;
     const own = captionMarkdown(text) ?? '', now = /\{(?:\+\+|--|~~)/.test(own) ? figureImageRun(own, 'fig-x')?.figure?.captionRuns : undefined;
-    const withCredits = (runs: MdRun[]) => captionTextShape(exactly(runs).map(piece => piece && !('text' in piece) ? { ...piece, highlight: undefined } : piece));
+    const withCredits = (runs: MdRun[]) => captionTextShape(runs.flatMap(run => exportedCaptionPieces(run, true)));
     return !now || !readsBack(now, text) || withCredits(now) === withCredits(was) ? written : undefined;
   };
   const figures: Array<{ candidate: Candidate; image: ContentItem & { type: 'image' }; text: CaptionText; caption: string; readAlt: string }> = [];
