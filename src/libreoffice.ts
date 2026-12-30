@@ -549,8 +549,8 @@ function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNo
 // A copy's name: "%1 Copy 1" of the mark's, or as the language of LibreOffice
 // has it, "%1 Kopie 1" or "Copia de %1 1", with each space a _
 const COPY = /^([^_].*_)?(_Md(?:Note\d+|LinkText(?:Place)?\d+|(?:Added|Deleted)_[a-z\d]+_\d+|[A-Za-z]+\d*_\d+))(?:_(.*))?$/;
-// Where it cuts one that's longer
-const LONGEST = 40;
+// The most characters of the name of a bookmark, where it cuts a longer one
+const LONGEST_NAME = 40;
 /** The mark's own name in such a name, and what's before and after it. One
  *  with words before it and no number after it is cut, maybe in its own. */
 function partsOfCopy(name: string): { before: string; mark: string; after?: string } | undefined {
@@ -565,7 +565,7 @@ export const asExported = (name: string): string => partsOfCopy(name)?.mark ?? n
  *  before it has, as that's never cut. */
 export function copiesOf(name: string): number {
   const { before = '', after = '' } = partsOfCopy(name) ?? {};
-  return name.length < LONGEST ? after.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0 : LONGEST + before.length;
+  return name.length < LONGEST_NAME ? after.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0 : LONGEST_NAME + before.length;
 }
 
 // How it writes an accent export writes otherwise
@@ -886,9 +886,8 @@ function withoutDots(path: string): string {
   return out.join('/');
 }
 
-// The most characters of the name of a bookmark, which it takes a #heading for
-const LONGEST_NAME = 40;
-// Those it leaves escaped in one, which other addresses use as signs
+// What it leaves escaped in one, as it takes a #heading for, which other
+// addresses use as signs
 const KEPT_IN_NAME = /[#%&+,/:;=?[\]\x7f]/;
 
 const unescaped = (part: string): string => { try { return decodeURIComponent(part); } catch { return part; } };
