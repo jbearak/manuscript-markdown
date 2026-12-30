@@ -414,6 +414,27 @@ describe('a note and what refers to it again', () => {
     expect(await back(xml.replace(/(?<=One\.<\/w:t><\/w:r>)/, moved))).toBe('A[^a] B[^1] C[^a] D[^a].\n\n[^1]: New.\n\n[^a]: One. Two.\n');
   });
 
+  test('go to the note someone typed over in LibreOffice, which drops their bookmark, once Word saves its file', async () => {
+    const zip = await JSZip.loadAsync(read('saved.docx')), notes = await zip.file('word/footnotes.xml')!.async('string'), all = notes.match(/<w:footnote .*?<\/w:footnote>/gs)!, same = all.filter(each => each.includes('The same text.'))[0];
+    zip.file('docProps/app.xml', '<Properties><Application>Microsoft Office Word</Application></Properties>');
+    zip.file('word/footnotes.xml', notes.replace(same, same.replace(/<w:bookmark[^>]*>/g, '').replace('The same text.', 'New.')));
+    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    expect(markdown).toContain('births[^same] per person,[^same] and counts[^twin]');
+    expect(markdown).toContain('[^same]: New.');
+  });
+
+  test('go to the note someone typed over whole in Word, its number too, wherever its reference is', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('A[^a] B[^b] C[^b] D[^a] E.\n\n[^a]: One.\n\n[^b]: Two.\n')).docx), body = await zip.file('word/document.xml')!.async('string');
+    for (const text of ['New.', '']) {
+      zip.file('word/footnotes.xml', (await zip.file('word/footnotes.xml')!.async('string')).replace(/<w:footnote w:id="2".*?<\/w:footnote>/s, '<w:footnote w:id="2"><w:p>' + (text && '<w:r><w:t>' + text + '</w:t></w:r>') + '</w:p></w:footnote>'));
+      for (const moved of [false, true]) {
+        const [reference] = /<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="2"[^>]*><\/w:r>/s.exec(body)!;
+        zip.file('word/document.xml', moved ? body.replace(reference, '').replace('</w:p>', reference + '</w:p>') : body);
+        expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe((moved ? 'A[^a] B C[^b] D[^a] E.[^b]' : 'A[^a] B[^b] C[^b] D[^a] E.') + '\n\n[^a]: One.\n\n[^b]:' + (text && ' ') + text + '\n');
+      }
+    }
+  });
+
   test('are the original someone typed over, not the copy they pasted of it before', async () => {
     const pasted = (xml: string) => xml.replace(/( end\.<\/w:t><\/w:r>)/, '$1' + reference(5));
     expect(await saved([A, note(3, '', 'New.'), note(4, '_MdNote3_Copy_1', 'Note c.'), note(5, '_MdNote2_Copy_1_Copy_1', 'Note b.')], pasted)).toBe(PAPER.replace(' end.', ' end.[^1]').replace('Note b.', 'New.').replace('[^a]: ', '[^1]: Note b.\n\n[^a]: '));

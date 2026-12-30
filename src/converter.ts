@@ -3321,6 +3321,9 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
 }
 
 const isSavedByLibreOffice = async (zip: JSZip): Promise<boolean> => isLibreOffice(await readZipText(zip, 'docProps/app.xml'));
+/** Whether LibreOffice saved the file, even before another program did, which
+ *  keeps the styles LibreOffice adds to every file */
+const wasInLibreOffice = async (zip: JSZip): Promise<boolean> => await isSavedByLibreOffice(zip) || (await readZipText(zip, 'word/styles.xml') ?? '').includes('"Footnote Characters"');
 
 /** The nodes of the part at `path`, which LibreOffice saved, as export wrote
  *  them where no one edited them (see undoLibreOffice) */
@@ -5850,28 +5853,32 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   // it too, and how many suffixes it has there: one more than the original's,
   // and as LibreOffice opens a file, it adds one in every note but the first
   const marked = new Map<string, { note: string; name: string; suffixes: number; isFirst: boolean; isAtStart: boolean }[]>();
-  let hasNotes = false;
+  const all = new Set<string>();
   // Those with another bookmark: around the note's number, as export writes the
   // one a cross-reference goes to, or in its text, where LibreOffice puts it
   const bookmarked = new Map<string, { note: string; isAtNumber: boolean; isAtStart: boolean }>();
+  // Those with a number, which one has unless someone typed over that too
+  const numbered = new Set<string>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
-    let note = '', first = '', isAtStart = true, isNumbered = false;
+    let note = '', first = '', isAtStart = true;
     for (const [, kind, attributes, name, number] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)|<(?:\w+:)?(footnoteRef|endnoteRef)\b|<(?:\w+:)?(?:(?:t|delText)(?:\s[^>]*)?>\s*[^\s<]|(?:drawing|oMath)[\s>])/g)) {
-      if (number) isNumbered = true;
+      if (number) numbered.add(note);
       else if (kind) {
-        [isAtStart, isNumbered] = [true, false];
+        isAtStart = true;
         note = kind + ':' + xmlNumberId(/(?:^|\s)(?:\w+:)?id\s*=\s*["']([^"']*)/.exec(attributes)?.[1] ?? '');
         // The line above the notes is one of its own
         if (/(?:^|\s)(?:\w+:)?type\s*=\s*["'](?!normal)/.test(attributes)) note = '';
-        else unmarked.add(note);
-        hasNotes ||= !!note;
+        else {
+          unmarked.add(note);
+          all.add(note);
+        }
         first ||= note;
       } else if (name === undefined) isAtStart = false;
       else if (note) {
         const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0;
         if (id === undefined) {
           byBookmark.set(name, note);
-          bookmarked.set(name, { note, isAtNumber: !isNumbered, isAtStart });
+          bookmarked.set(name, { note, isAtNumber: !numbered.has(note), isAtStart });
         } else {
           if (!marked.has(id)) marked.set(id, []);
           unmarked.delete(note);
@@ -5886,7 +5893,7 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   for (const notes of marked.values()) for (let k = 0; k + 3 < notes.length; k++) {
     if (notes.slice(k, k + 4).every((other, n) => other.name === notes[k].name && numberOf(other) === numberOf(notes[k]) + n)) notes.splice(k + 1, 3);
   }
-  const stored = hasNotes ? await extractChunkedCustomProp(zip, LAYOUT_PROPERTY) : null, layout = stored ? readDocumentLayout(stored) : undefined;
+  const stored = all.size > 0 ? await extractChunkedCustomProp(zip, LAYOUT_PROPERTY) : null, layout = stored ? readDocumentLayout(stored) : undefined;
   // The marks before notes' references, by the note's ID, and those notes, in
   // turn, in each stretch of a paragraph with nothing else in it
   const stretches: Array<Array<{ id: string; isCopy: boolean } | string>> = [];
@@ -5923,11 +5930,11 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     taken.add(note);
   };
   // The bookmark at a note's number stays with it, whatever someone does to its
-  // text, so with none, someone deleted it, but not where LibreOffice moved it
-  // to the text, or a program dropped all of the notes'
-  const deleted = new Set<string>(), staysAtNumber = marked.size + bookmarked.size > 0 && !await isSavedByLibreOffice(zip);
-  if (layout) for (const [name, exported] of await extractFootnoteCrossRefMapping(zip) ?? []) {
-    const id = exported.slice(exported.indexOf(':') + 1), now = bookmarked.get(name);
+  // text, so with none, someone deleted it, but not where LibreOffice saved the
+  // file, even before Word did, or a program dropped all of the notes'
+  const crossReferences = layout ? [...await extractFootnoteCrossRefMapping(zip) ?? []].map(([name, exported]) => ({ id: exported.slice(exported.indexOf(':') + 1), now: bookmarked.get(name) })) : [];
+  const deleted = new Set<string>(), staysAtNumber = marked.size + bookmarked.size > 0 && !await wasInLibreOffice(zip);
+  for (const { id, now } of crossReferences) {
     if (now?.isAtNumber) take(id, now.note);
     else if (now) byText.set(id, { ...now, isCopy: false });
     else if (staysAtNumber) deleted.add(id);
@@ -5952,7 +5959,10 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   }
   for (const stretch of stretches) stretch.forEach((note, k) => {
     const mark = stretch[k - 1];
-    if (typeof note !== 'string' || typeof mark !== 'object' || mark.isCopy || deleted.has(mark.id) || copies.has(note) && byText.get(mark.id)?.note !== note) return;
+    if (typeof note !== 'string' || typeof mark !== 'object' || mark.isCopy || copies.has(note) && byText.get(mark.id)?.note !== note) return;
+    // One someone added has a number
+    if (deleted.has(mark.id) && numbered.has(note)) return;
+    deleted.delete(mark.id);
     byReference.set(mark.id, note);
     before.set(note, mark.id);
   });
@@ -5988,10 +5998,13 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
       }
     }
   }
+  // One with nothing left but no number is the one that's gone, where there's one of each
+  const [lost, ...others] = [...deleted].filter(id => !byId.has(id)), [found, ...more] = [...all].filter(note => !numbered.has(note) && !taken.has(note));
+  if (lost !== undefined && found !== undefined && others.length + more.length === 0) take(lost, found);
   // Cross-references to one that's gone go where someone moved its text
   for (const [id, { note }] of byText) if (!byId.has(id)) byId.set(id, note);
   // With none of its marks left, another program may have dropped them all
-  return { byId, byBookmark, isMarked: !hasNotes || isMarkedAtAll && (byId.size > 0 || !!layout?.own) };
+  return { byId, byBookmark, isMarked: all.size === 0 || isMarkedAtAll && (byId.size > 0 || !!layout?.own) };
 }
 
 // What the ID of a note export wrote has before it where the note was deleted
