@@ -60,17 +60,32 @@ describe('a change tracked in Word in a caption', () => {
     expect((await convertDocx(docx)).markdown).toBe(markdown);
   });
 
+  const besideColon = (text: string, paper = PAPER) => edited(xml => {
+    const caption = captionWith(xml, 'Rates by age.');
+    return xml.replace(caption, () => caption.replace(/<w:r><w:t[^>]*>: (?:<\/w:t><\/w:r><w:r><w:t[^>]*>)?Rates by age\.<\/w:t><\/w:r>/, () => run(':') + text));
+  }, paper);
+  // Each has the space after it, not before, so that Word shows one after the
+  // colon whichever of them someone accepts
   test.each([
-    ['a word', deleted(' Rates') + added(' Counts') + run(' by age.'), '{~~Rates~>Counts~~} by age.'],
-    ['a word, typed with no space', deleted(' Rates') + added('Counts') + run(' by age.'), '{~~Rates~>Counts~~} by age.'],
-    ['all of its text', deleted(' Rates by age.') + added(' Counts'), '{~~Rates by age.~>Counts~~}'],
+    ['a word', deleted(' Rates') + added(' Counts') + run(' by age.'), '{~~Rates ~>Counts ~~}by age.'],
+    ['all of its text', deleted(' Rates by age.') + added(' Counts'), '{~~Rates by age. ~>Counts~~}'],
     ['a word it deletes', deleted(' Rates') + run(' by age.'), '{--Rates --}by age.'],
     ['a word it adds', added(' Mean') + run(' Rates by age.'), '{++Mean ++}Rates by age.'],
     ['a word in bold', added(' Mean').replace('<w:r>', '<w:r><w:rPr><w:b/></w:rPr>') + run(' Rates by age.'), '{++**Mean** ++}Rates by age.'],
-    ['the space alone', deleted(' ') + added(' ') + run('Rates by age.'), 'Rates by age.'],
   ])('one that takes in the space after the colon, and %s, is in the caption', async (_name, text, now) => {
-    const { markdown } = await edited(xml => { const caption = captionWith(xml, 'Rates by age.'); return xml.replace(caption, () => caption.replace(/<w:r><w:t[^>]*>: (?:<\/w:t><\/w:r><w:r><w:t[^>]*>)?Rates by age\.<\/w:t><\/w:r>/, () => run(':') + text)); });
-    expect(markdown).toBe(PAPER.replace('Rates by age.', now));
+    expect((await besideColon(text)).markdown).toBe(PAPER.replace('Rates by age.', now));
+  });
+
+  test('two people\'s that take in that space each keep one', async () => {
+    const paper = PAPER + '\nMore {++x++}{@Ann}.\n';
+    const { markdown } = await besideColon(added(' Mean').replace('"Bo"', '"Ann"') + added(' yearly') + run(' Rates by age.'), paper);
+    expect(markdown.replace(/ \([^)]*\)\}/g, '}')).toBe(paper.replace('Rates by age.', '{++Mean ++}{@Ann}{++yearly ++}{@Bo}Rates by age.'));
+  });
+
+  test('one that would leave none there, once accepted, is in the text Word has', async () => {
+    const { markdown } = await besideColon(deleted(' Rates') + added('Counts') + run(' by age.'));
+    expect(markdown).toContain('![Rates by age.](b.png)\n\nFigure 2:{~~ Rates~>Counts~~} by age.\n');
+    expect(markdown.match(/by age/g)).toHaveLength(2);
   });
 
   test('keeps how the paper writes the rest of the caption', async () => {

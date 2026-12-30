@@ -11937,6 +11937,48 @@ function readCaptions(
     return [...beside(before), { ...item, type: 'citation', text: item.text.slice(start, end + 1), pandocKeys: inner.split('; ') }, ...beside(after)];
   }
 
+  /** A caption's `items` with the space its separator ends with, `length`
+   *  characters at `at`, out of the tracked change that took it in, as where
+   *  someone types ` Mean` after the colon. Each change from there on, and
+   *  the text after them, starts with that space then, or the caption has
+   *  none with some of them accepted, and this gives undefined. So each has
+   *  the next one's after it instead: `:{++ Mean++} rates` is `: {++Mean
+   *  ++}rates`, which reads the same whichever of them are accepted. */
+  function withSpaceOutOfChange(items: ContentItem[], at: number, length: number): ContentItem[] | undefined {
+    const revisionOf = (item: ContentItem) => (item as { revision?: RevisionInfo }).revision;
+    let first = 0;
+    for (; first < items.length; first++) {
+      const item = items[first];
+      if (item.type !== 'text' || at < item.text.length) break;
+      at -= item.text.length;
+    }
+    if (length === 0 || !items[first] || !revisionOf(items[first])) return items;
+    if (at > 0) return undefined;
+    const space = (items[first] as TextItem).text.slice(0, length);
+    const plain: ContentItem = { type: 'text', text: space, formatting: DEFAULT_FORMATTING, commentIds: new Set() };
+    const out = [...items.slice(0, first), plain];
+    let last: ContentItem | undefined;
+    for (let k = first; k < items.length; k++) {
+      const item = items[k];
+      // A comment on no text is in none of them
+      if (item.type === 'text' && !item.text && !item.value) {
+        out.push(item);
+        continue;
+      }
+      if (last && revisionOf(item) && revisionsEqual(revisionOf(item), revisionOf(last))) {
+        out.push(last = item);
+        continue;
+      }
+      if (item.type !== 'text' || item.value || !item.text.startsWith(space)) return undefined;
+      if (last) out.push({ ...plain, revision: revisionOf(last), commentIds: (last as TextItem).commentIds } as ContentItem);
+      const text = item.text.slice(space.length);
+      if (text || item.commentIds.size > 0) out.push({ ...item, text, ...text ? {} : { revision: undefined } });
+      if (!item.revision) return [...out, ...items.slice(k + 1)];
+      last = item;
+    }
+    return out;
+  }
+
   function captionCandidate(paragraph: CaptionParagraph, start: number, end: number): Candidate | undefined {
     // The paragraph has already passed the caption style and SEQ checks.
     // Ignore its style only here. If its series can't be reconstructed,
@@ -11978,27 +12020,14 @@ function readCaptions(
     const caption: ContentItem[] = [];
     const onLabel = new Set<string>();
     let at = 0;
-    // The change that took in the space the separator ends with, as one of
-    // ` Rates`, until the text without that change has started. The space
-    // that text starts with is the separator's then, so it goes too, or, as
-    // one the change is before, into the change: `{-- Mean--} rate` is a
-    // separator's space and `{--Mean --}rate`.
-    let spaced: RevisionInfo | undefined;
     const space = labelText.length + separator.trimEnd().length;
-    for (let item of items) {
+    const spaced = withSpaceOutOfChange(items, space, labelText.length + separator.length - space);
+    if (!spaced) return undefined;
+    for (const item of spaced) {
       if (item.type === 'text') {
         const from = at;
         at += item.text.length;
-        if (from < space && (hasFormatting(item.formatting) || item.href || item.revision)) return undefined;
-        if (from < labelEnd) spaced = item.revision;
-        else if (spaced && item.text && item.revision?.type !== spaced.type) {
-          const text = item.value ? item.text : item.text.replace(/^\s/, '');
-          if (text !== item.text && !item.revision) caption.push({ ...item, text: item.text[0], href: undefined, revision: spaced });
-          // With no text left, no change either, but for a comment on it
-          item = { ...item, text, ...text ? {} : { revision: undefined } };
-          spaced = undefined;
-          if (!text && item.commentIds.size === 0) continue;
-        }
+        if (from < labelEnd && item.revision || from < space && (hasFormatting(item.formatting) || item.href)) return undefined;
         if (from < labelEnd) for (const id of item.commentIds) onLabel.add(id);
         // Or a value's with no text left, as one a coauthor deleted, or a
         // comment on no text
@@ -12007,7 +12036,6 @@ function readCaptions(
         return undefined;
       } else {
         caption.push(item);
-        if ((item as { revision?: RevisionInfo }).revision?.type !== spaced?.type) spaced = undefined;
       }
     }
     let citations = 0;
