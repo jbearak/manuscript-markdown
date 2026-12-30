@@ -317,6 +317,26 @@ Table: Cap a\n\n| a |\n|---|\n| 1 |
 ![Cap *a* _b_ \\* c](a.png){#fig-x}
 ![Cap *a* _b_ \\* c](a.png)
 See [@fig-x] and @fig-x.\n\n![Cap](a.png){#fig-x}
+| a |\n|---|\n| 1 |\n\n: Cap {++*b* and `c`++} d {#tbl-a}
+![Cap {++*b* and `c`++} d](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: {~~Old~>New~~} {--gone--} {#tbl-a}
+![{~~Old~>New~~} {--gone--}](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: *Of {++all++} rates*{++, b++}{@Ann (2024-01-15 10:30)} {#tbl-a}
+![*Of {++all++} rates*{++, b++}{@Ann (2024-01-15 10:30)}](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: {++[@smith2020]++} {--[@doe2021]--} $x{++y++}$ {#tbl-a}
+![{++[@smith2020]++} {--[@doe2021]--} $x{++y++}$](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: A [link](https://e.com/a) to\nmore {++of [it](https://e.com/b)++} {#tbl-a}
+![A [link](https://e.com/a) to\nmore {++of [it](https://e.com/b)++}](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: See <https://e.com/c>, [ref] and __b__ {#tbl-a}\n\n[ref]: https://e.com/r
+![See <https://e.com/c>, [ref] and __b__](a.png){#fig-a}\n\n[ref]: https://e.com/r
+| a |\n|---|\n| 1 |\n\n: A {==*b* c==}, ==d=={green} and $p{==q==}$ {#tbl-a}
+![A {==*b* c==}, ==d=={green} and $p{==q==}$](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: A [link $a$](https://e.com/a) {++{==b==} [$c$ d](https://e.com/b)++} {#tbl-a}
+![A [link $a$](https://e.com/a) {++{==b==} [$c$ d](https://e.com/b)++}](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: Rates by year.\n\\* {#tbl-a}
+![Rates by year.\n==](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: A {--*[@smith2020]*--} [link](https://e.com/a\n'Title') by [@smith2020;\n@doe2021]&nbsp; {#tbl-a}
+![A {--*[@smith2020]*--} [link](https://e.com/a\n'Title') by [@smith2020;\n@doe2021]&nbsp;](a.png){#fig-a}
 See [@fig-x; @fig-y] and [-@fig-x].\n\n![Cap](a.png){#fig-x}\n\n![Cap](a.png){#fig-y}
 ## Methods {#sec-methods}
 # Intro {#intro}

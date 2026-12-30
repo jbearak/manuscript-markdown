@@ -259,17 +259,18 @@ describe('exporting a figure', () => {
   it('writes as its Markdown each part of a caption Word\'s caption can\'t hold, and warns', async () => {
     const { body, warnings } = await exported('![A *b* [@key, p. 3] {++ins++} {--del--} {~~old~>new~~} {==hl==} [^n] x\\\ny](map.png){#fig-x}\n\n[^n]: Note.\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;
-    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A b [@key, p. 3] {++ins++} {--del--} {~~old~&gt;new~~} {==hl==} [^n] x y');
+    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A b [@key, p. 3] ins del oldnew hl [^n] x y');
     // Its formatting, where it has some, stays
     expect(captionParagraph).toContain('<w:r><w:rPr><w:i/></w:rPr><w:t>b</w:t></w:r>');
-    expect(warnings).toContain('The caption of figure {#fig-x} has a cross-reference, a note, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    expect(warnings).toContain('The caption of figure {#fig-x} has a cross-reference, a note, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   });
 
-  it('writes an equation\'s CriticMarkup in a caption as its Markdown', async () => {
-    const { body } = await exported('![A $x{++y++}$ $p{==q==}$](map.png){#fig-a}\n');
+  it('tracks a change in an equation in a caption, and highlights what is highlighted', async () => {
+    const { body, warnings } = await exported('![A $x{++y++}$ $p{==q==}$ {==hl==}](map.png){#fig-a}\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;
-    expect(captionParagraph).not.toContain('<w:ins ');
-    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A $x{++y++}$ $p{==q==}$');
+    expect(captionParagraph.match(/<w:ins /g)).toHaveLength(1);
+    expect(captionParagraph.match(/<w:highlight /g)).toHaveLength(2);
+    expect(warnings).toEqual([]);
   });
 
   it('adds no Caption style to a document with no figure, and keeps where its figures\' captions go', async () => {
@@ -360,7 +361,7 @@ describe('importing Word\'s captions', () => {
   const unread: [string, string, { footnotes?: string; parts?: Record<string, string>; relationships?: string }][] = [
     ['an unrelated field after the number', picture() + captionOf(seqField(1).replace('SEQ Figure', 'PAGE')), {}],
     ['an unreadable Zotero field', picture() + captionOf(seqField(1).replace('SEQ Figure \\* ARABIC', 'ADDIN ZOTERO_ITEM CSL_CITATION {}')), {}],
-    ['a tracked change', picture() + captionOf('<w:ins w:id="5" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t>New</w:t></w:r></w:ins>'), {}],
+    ['a tracked change of its label', picture() + caption(1, 'New').replace(/<w:r><w:t[^>]*>Figure <\/w:t><\/w:r>/, run => '<w:ins w:id="5" w:author="A" w:date="2024-01-01T00:00:00Z">' + run + '</w:ins>'), {}],
     ['a line break', picture() + captionOf('<w:r><w:t>A</w:t><w:br/><w:t>B</w:t></w:r>'), {}],
     ['a chapter\'s number', picture() + '<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t xml:space="preserve">Figure </w:t></w:r><w:fldSimple w:instr=" STYLEREF 1 \\s "><w:r><w:t>2</w:t></w:r></w:fldSimple><w:r><w:t>-</w:t></w:r>' + seqField(1) + '<w:r><w:t xml:space="preserve">: Chapter</w:t></w:r></w:p>', {}],
     ['a label in bold', picture() + caption(1, 'Bold label', { labelRPr: '<w:b/>' }), {}],
@@ -435,8 +436,8 @@ describe('figures\' round trips', () => {
       ['![**A *B***](map.png){#fig-a}\n\n![a\\\\\\] b **\\[c** ==hi=={dark-yellow}](map.png){#fig-b}\n', '![**A** ***B***](media/map.png){#fig-a width=1 height=1}\n\n![a\\\\\\] b **\\[c** ==hi=={dark-yellow}](media/map.png){#fig-b width=1 height=1}\n'],
       // A caption of whitespace alone, with no delimiter, as one with no text
       ['![ ](map.png){#fig-s}\n\n![B](map.png){#fig-b}\n', '![](media/map.png){#fig-s width=1 height=1}\n\n![B](media/map.png){#fig-b width=1 height=1}\n'],
-      // An equation with a tracked change, which goes as text, so the series reads back
-      ['![A](map.png){#fig-a}\n\n![B $x{++y++}$](map.png){#fig-b fig-alt="B"}\n', '![A](media/map.png){#fig-a width=1 height=1}\n\n![B \\$x\\{++y+\\+}$](media/map.png){#fig-b width=1 height=1 fig-alt="B"}\n'],
+      // An equation with a tracked change in it
+      ['![A](map.png){#fig-a}\n\n![B $x{++y++}$](map.png){#fig-b fig-alt="B"}\n', '![A](media/map.png){#fig-a width=1 height=1}\n\n![B $x{++y++}$](media/map.png){#fig-b width=1 height=1 fig-alt="B"}\n'],
     ]) {
       const once = await trip(md);
       expect(once).toBe(back);

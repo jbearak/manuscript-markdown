@@ -67,6 +67,14 @@ export interface AttributeBlock {
   attributes: Array<[string, string]>;
 }
 
+/** The text inside an attribute block's braces, `inner`, without its #id and
+ *  its attributes `names`, the rest as written */
+export function withoutAttributes(inner: string, names: readonly string[]): string {
+  const kept: string[] = [];
+  parseAttributeBlock(inner, (written, name) => { if (name !== '#' && !names.includes(name)) kept.push(written); });
+  return kept.join(' ');
+}
+
 /**
  * The attributes in `inner`, the text inside an attribute block's braces,
  * as `#fig-x width=640 fig-alt="A \"map\""`, or undefined where it reads as
@@ -74,14 +82,16 @@ export interface AttributeBlock {
  * it, and its character references are read, so `&#10;` is a line end and
  * `&#125;` a }, which import writes for those. A bare value goes to the
  * next whitespace. A second `#id` is undefined, as Pandoc reads none.
+ * `onEach` gets each as written, with its name, or its # or its dot.
  */
-export function parseAttributeBlock(inner: string): AttributeBlock | undefined {
+export function parseAttributeBlock(inner: string, onEach?: (written: string, name: string) => void): AttributeBlock | undefined {
   const block: AttributeBlock = { classes: [], attributes: [] };
   let at = 0;
   const skipSpace = () => { while (at < inner.length && /\s/.test(inner[at])) at++; };
   skipSpace();
   while (at < inner.length) {
-    const ch = inner[at];
+    const ch = inner[at], from = at;
+    let read = ch;
     if (ch === '#' || ch === '.') {
       let end = at + 1;
       while (end < inner.length && !/\s/.test(inner[end])) end++;
@@ -123,9 +133,10 @@ export function parseAttributeBlock(inner: string): AttributeBlock | undefined {
         while (at < inner.length && !/\s/.test(inner[at])) at++;
         value = inner.slice(start, at);
       }
-      block.attributes.push([key[0].slice(0, -1), value]);
+      block.attributes.push([read = key[0].slice(0, -1), value]);
     }
     if (at < inner.length && !/\s/.test(inner[at])) return undefined;
+    onEach?.(inner.slice(from, at), read);
     skipSpace();
   }
   return block;

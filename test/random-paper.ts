@@ -47,6 +47,11 @@ const sentence = fc.tuple(word, fc.array(inline, { maxLength: 5 }), pick('.', ',
 const wrapped = fc.tuple(word, fc.array(fc.oneof({ weight: 3, arbitrary: inline }, overLines), { minLength: 1, maxLength: 4 }), pick('.', '')).map(([first, rest, end]) => [first, ...rest].join(' ') + end);
 const plain = fc.tuple(word, fc.array(fc.oneof({ weight: 5, arbitrary: words }, emphasis, code, math), { maxLength: 3 })).map(([first, rest]) => [first, ...rest].join(' '));
 
+// On one line or two, without what a caption takes in another form: a comment
+// goes by ID, and a line break, a note or a hidden comment as text, nor a ]
+// alone, which ends an image's text
+const caption = fc.tuple(sentence, fc.option(sentence, { nil: undefined, freq: 4 })).map(([first, more]) => first + (more === undefined ? '' : '\n' + more)).filter(text => !/\{>>|\{#\d|<br>|<!--|\[\^|!\\?\[|\\\[|&nbsp;.?$/m.test(text));
+
 /** Text on some lines, each after `indent` */
 const lines = (text: fc.Arbitrary<string>, indent = ''): fc.Arbitrary<string> =>
   fc.tuple(text, fc.array(fc.tuple(often('\n', '  \n', '\\\n', ' \n'), text), { maxLength: 2 }), fc.option(commentById(' {#ID}A{/ID}.↵{#ID>>N<<}', ' {#ID}A{/ID}\n{#ID>>N<<}'), { nil: '', freq: 12 }))
@@ -150,7 +155,8 @@ export const randomPaper: fc.Arbitrary<string> = fc.record({
   frontmatter: often('', '---\n# A draft\n---\n\n', '---\ntitle: A paper\nauthor: Ann\n---\n\n', '---\ntitle:\n  - One\n  - Two\ntitle-font: [Georgia, Arial]\n---\n\n', '---\nstyles:\n  note:\n    font-style: italic\n\nkeywords: [a, b]\n---\n\n', '---\ntitle: "A: paper"\n# note\nfont: Georgia\n\n---\n'),
   blocks: fc.array(fc.tuple(block, often('\n\n', '\n\n\n', '\n')), { minLength: 1, maxLength: 7 }),
   note: fc.option(fc.tuple(fc.oneof({ weight: 6, arbitrary: plain }, pick('[loc]: https://e.com/n\n    See [loc].', '- a\n    - b', '> q\n    > r', '> q\n    >\n    > > r\n    >\n    > s', '$'+'$\n    x\n    $'+'$', '[P1]: "I felt tired."', '**a**\n    b', 'A {#n1}b{/n1}.\n\n    {#n1>>C<<}', 'A {#n1}b{/n1}.\n    {#n1>>C<<}\n    More.')), pick('end', 'below'), often('', '\n\n    More.', '\n\n    - a\n    - b', '\n\n    > A quote', '\n\n        code', '\n    ===', '\n\n    ## A ##', '\n\n    A\n    ---'), often(' ', '', '\t', '\n    ', '\n        ')), { nil: undefined, freq: 3 }),
-  range: fc.option(fc.tuple(words, pick('below', 'end'), pick('1', 'ann')), { nil: undefined, freq: 5 }), figure: fc.option(pick('![A *figure*](a.png){#fig-a}', '![](a.png){#fig-a}', '| a |\n|---|\n| b |\n\n: A table {#tbl-a}'), { nil: undefined, freq: 6 }),
+  range: fc.option(fc.tuple(words, pick('below', 'end'), pick('1', 'ann')), { nil: undefined, freq: 5 }), figure: fc.option(fc.oneof(pick('![A *figure*](a.png){#fig-a}', '![](a.png){#fig-a}', '| a |\n|---|\n| b |\n\n: A table {#tbl-a}'),
+    fc.tuple(caption, pick(['![', '](a.png){#fig-a}\n\n![Another](a.png){#fig-b}'], ['| a |\n|---|\n| b |\n\n: ', ' {#tbl-a}\n\n| c |\n|---|\n| d |\n\n: Another {#tbl-b}'])).map(([text, [open, close]]) => open + text + close)), { nil: undefined, freq: 6 }),
   end: often('\n', '', '\n\n'),
 }).map(({ frontmatter, blocks, note, range, figure, end }) => {
   let paper = '';

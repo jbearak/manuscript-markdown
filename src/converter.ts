@@ -45,10 +45,10 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
-import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
+import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textForms, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
-import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks } from './link-forms';
+import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks, withReferencesByText } from './link-forms';
 import { posix } from 'path';
 import { emphasisOpened, isEmphasisDelimiter, nestEmphasis, withEmphasisDelimiters, showsInEmphasis } from './nested-emphasis';
 import { withAffixes } from './citation-engine';
@@ -62,7 +62,8 @@ import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from
 import { type CommentNumber, commentNumbers } from './comment-numbers';
 import { commentKey } from './md-to-docx-custom-props';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
-import { citationTextParser, blocksIn, imagePathAt } from './md-to-docx-parse';
+import { citationTextParser, blocksIn, imagePathAt, linkDefinitionsOf } from './md-to-docx-parse';
+import { normalizeReference } from './markdown/text';
 import { htmlBlockKind } from './html-blocks';
 import { cellParagraphMarkAt, extractHtmlTables, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
 import { publicStyleNameForZoteroId, zoteroStyleIdForName } from './csl-loader';
@@ -70,7 +71,7 @@ import { extractZoteroKey } from './zotero-link';
 import { styleFence } from './style-fence';
 import { DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
 import { maxOf, pushAll, spliceAll } from './arrays';
-import { attributeValue, captionNumber, captionOptions, captionSeparator, captionSeparatorAt, captionSlug, countSeqFields, DEFAULT_CAPTION_OPTIONS, delimiterOfSeparator, FIGURE_LABEL_RE, isCaptionLabelId, isCaptionText, labelOfBookmark, quotedAttributeValue, seqIdentifiers, TABLE_LABEL_RE, type CaptionLabel, type CaptionLocation, type CaptionParagraph, type StoredCaptionNumber } from './captions';
+import { attributeValue, captionNumber, captionOptions, captionSeparator, captionSeparatorAt, captionSlug, countSeqFields, DEFAULT_CAPTION_OPTIONS, delimiterOfSeparator, FIGURE_LABEL_RE, isCaptionLabelId, isCaptionText, labelOfBookmark, quotedAttributeValue, seqIdentifiers, TABLE_LABEL_RE, withoutAttributes, type CaptionLabel, type CaptionLocation, type CaptionParagraph, type StoredCaptionNumber } from './captions';
 import { asUtf8, decodeXml, parsePart, relatedPartPath, relatedPartPaths } from './template-sections';
 
 // --- Implementation notes ---
@@ -1375,11 +1376,19 @@ function citationKeyRanges(text: string, open: number, close: number): Array<[nu
   // isn't the one written from the items
   const items = readCitationItems(inner).map(item => {
     if (item.markStart !== -1) raw.push([open + 1 + item.itemStart + item.markStart, open + 1 + item.itemEnd]);
-    const prefix = item.prefix.replace(/\s+/g, ' ');
-    return (prefix ? prefix + ' ' : '') + (item.suppressed ? '-@' : '@') + item.key + (item.locator ? ', ' + item.locator : '');
+    return citationItemText(item);
   });
   return items.join('; ') === inner ? raw : undefined;
 }
+
+/** A citation's item as export writes one as text */
+function citationItemText({ prefix, suppressed, key, locator }: ReturnType<typeof readCitationItems>[number]): string {
+  const before = prefix.replace(/\s+/g, ' ');
+  return (before ? before + ' ' : '') + (suppressed ? '-@' : '@') + key + (locator ? ', ' + locator : '');
+}
+
+/** The keys of a citation, however the paper spaces them */
+const citationAsRead = (keys: string): string => readCitationItems(keys.replace(/\s+/g, ' ')).map(citationItemText).join('; ');
 
 /** Whether a key of the citation from the [ at `open` to the ] at `close`
  *  in `text` is one export knows (see knownCitationKeys), so it may have
@@ -1840,6 +1849,8 @@ type TableItem = { type: 'table'; rows: TableRow[]; textSize?: TableTextSize; te
 interface TableCaption extends CaptionLabel {
   /** Its text's Markdown, which goes after the colon */
   caption: string;
+  /** Whether its links are as the paper has them */
+  isWritten?: boolean;
   /** As a FigureCaption's */
   comments?: readonly string[];
 }
@@ -1923,10 +1934,12 @@ export type ContentItem =
   // In a list item (`inItem`), as a block of its paragraphs in the style
   | { type: 'custom_style_open'; styleName: string; inItem?: ListContinuation }
   | { type: 'custom_style_close'; inItem?: ListContinuation };
-/** A figure's caption, as import writes it (see readCaptions) */
-/** An image as the paper writes it, and the size and alt text it gave Word */
-type WrittenImage = [source: string, width: number, height: number, alt: string, path?: string];
+/** An image as the paper writes it, and the size and alt text it gave Word,
+ *  the path its definition gives it or '', and 1 where Word got a caption */
+type WrittenImage = [source: string, width: number, height: number, alt: string, path?: string, captioned?: number];
+const WRITTEN_IMAGE = 'snns?sn';
 
+/** A figure's caption, as import writes it (see readCaptions) */
 interface FigureCaption extends CaptionLabel {
   /** Its text's Markdown, which goes in the image's brackets */
   caption: string;
@@ -7959,7 +7972,8 @@ function withReferenceMarked(markdown: string): string {
  *  caption */
 function writtenImage(item: ContentItem & { type: 'image' }, after?: RunsAfter): string | undefined {
   if (!item.written) return undefined;
-  const [source, width, height, alt, referenced] = item.written;
+  const [source, width, height, alt, definition, captioned] = item.written;
+  const referenced = definition || undefined;
   const path = referenced ?? imagePathAt(source)?.path;
   if (path === undefined || posix.normalize(path) !== posix.normalize(item.src) || item.widthPx !== width || item.heightPx !== height) return undefined;
   if (!source.startsWith('![')) return item.alt === alt && !item.figure ? source : undefined;
@@ -7974,7 +7988,17 @@ function writtenImage(item: ContentItem & { type: 'image' }, after?: RunsAfter):
     // caption has been edited
     const own = attributes && attributeValue(attributes.block, 'fig-alt'), shown = own === undefined && item.alt === alt ? undefined : item.figure.alt ?? (own === undefined ? undefined : item.alt);
     if (attributes?.label !== item.figure.label || attributes.number !== item.figure.number || own !== shown) return undefined;
-    return '![' + (inlineReading(caption).read === inlineReading(item.figure.caption).read ? caption : item.figure.caption) + source.slice(label);
+    // An email address is a link in a paragraph, but not in an image's label,
+    // so the paper's caption can have none of the backslash import writes in it
+    const { read } = inlineReading(caption), now = item.figure.caption;
+    return '![' + ([now, now.replaceAll('\\@', '@')].some(text => inlineReading(text).read === read) ? caption : now) + source.slice(label);
+  }
+  // A figure's whose caption Word has no more, or import kept as text, isn't
+  // one, as export would write the caption it had again
+  const attributes = captioned ? parseMd('![x' + source.slice(label))[0]?.runs[0]?.figure?.attributes.written : undefined;
+  if (attributes !== undefined) {
+    const others = withoutAttributes(attributes, ['fig-alt', 'number']);
+    return '![' + imageLabelMarkdown(item, after) + source.slice(label, source.lastIndexOf('{' + attributes + '}')) + (others && '{' + others + '}');
   }
   const written = item.alt === alt ? source : '![' + imageLabelMarkdown(item, after) + source.slice(label);
   return referenced === undefined ? written : withReferenceMarked(written);
@@ -11094,7 +11118,7 @@ export async function extractDocumentContent(
           // first, and one after a para item another paragraph left, as the
           // spacer after a code block or a quote, or a section's start, which
           // have none
-          if (target === content && !inTableCell && !sectionFence && !paraMarkRevision && !trackedBreak && !inBibliographyField
+          if (target === content && !inTableCell && !sectionFence && !inBibliographyField
             && !headingLevel && !listMeta && !isTitle && !blockquoteLevel && !isCodeBlock && !generatedListContinuation
             && (!customStyle || options?.captionStyles?.has(customStyle))
             && !horizontalRule && taskLevel === undefined && unnumberedListLevel === undefined
@@ -11175,14 +11199,11 @@ export async function extractDocumentContent(
 }
 
 // The elements of a caption's paragraph export wouldn't write as Word has
-// them, or import reads as something else than its text: moved text, a
-// note, a line break, a picture, a symbol or alternate content,
-// or a paragraph mark that ends a section or records a change. A tracked
-// insertion or deletion isn't one, but captionParagraphOf takes only a
-// value's.
+// them, or import reads as something else than its text: a note, a line
+// break, a picture, a symbol or alternate content, or a paragraph mark that
+// ends a section.
 const NOT_IN_CAPTIONS = new Set([
-  'w:moveFrom', 'w:moveTo', 'w:moveFromRangeStart', 'w:moveToRangeStart',
-  'w:rPrChange', 'w:pPrChange', 'w:footnoteReference',
+  'w:footnoteReference',
   'w:endnoteReference', 'w:br', 'w:cr', 'w:drawing', 'w:pict', 'w:object', 'w:sym', 'mc:AlternateContent', 'w:sectPr',
   'w:numPr', 'w:ruby', 'w:fldData', 'w:fldSimple',
 ]);
@@ -11196,9 +11217,8 @@ const NOT_IN_CAPTIONS = new Set([
  * whose caption export wouldn't write as Word has it: of another style,
  * with no SEQ field, with other switches, which number otherwise, or with
  * another field besides Zotero citations and values (see
- * valueFieldPayload) in the caption text, with a tracked change of
- * anything but a value, or text inserted right after a deleted one, as its
- * new number, or with an element of NOT_IN_CAPTIONS.
+ * valueFieldPayload) in the caption text, with a tracked change of its
+ * label or number, or with an element of NOT_IN_CAPTIONS.
  */
 function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): CaptionParagraph | undefined {
   let style = false;
@@ -11209,35 +11229,32 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
   let fieldInstruction = '';
   let citations = 0;
   const bookmarks: string[] = [];
-  // Whether what comes next is right after a value's field deleted whole
-  let afterDeletedValue = false;
-  // Whether the caption can have the text, in a tracked change or not
-  const text = (shown: string, tracked: Tracked): boolean => {
+  // Whether the caption can have the text: its label only untracked
+  const text = (shown: string, tracked?: RevisionInfo['type']): boolean => {
     if (phase === 'before') before += shown;
     else if (phase === 'result') result += shown;
-    if (shown === '' || phase === 'valueResult') return true;
-    if (tracked !== 'w:ins') afterDeletedValue = false;
-    return !tracked || tracked === 'w:ins' && afterDeletedValue;
+    return !tracked || shown === '' || phase !== 'before' && phase !== 'instruction' && phase !== 'result';
   };
-  type Tracked = 'w:ins' | 'w:del' | undefined;
-  const visit = (nodes: XmlNode[], tracked?: Tracked): boolean => {
+  const visit = (nodes: XmlNode[], tracked?: RevisionInfo['type']): boolean => {
     for (const node of nodes) for (const key of Object.keys(node)) {
-      if (key === ':@' || key === '#text') continue;
+      // A tracked change of formatting holds what it was, which import
+      // leaves out of any paragraph
+      if (key === ':@' || key === '#text' || key === 'w:rPrChange' || key === 'w:pPrChange') continue;
       if (NOT_IN_CAPTIONS.has(key)) return false;
       const children = asXmlNodes(node[key]);
       if (key === 'w:pStyle') {
         style = customCaption || getAttr(node, 'val') === 'Caption';
-      } else if (key === 'w:ins' || key === 'w:del') {
-        // In a paragraph mark's properties, it holds nothing: the mark's own
-        if (children.length === 0 || !visit(children, key)) return false;
+      } else if (Object.hasOwn(REVISION_ELEMENTS, key)) {
+        // In a paragraph mark's properties, it holds nothing: the mark's
+        // own, which the paragraph after it has (see readCaptions)
+        if (!visit(children, REVISION_ELEMENTS[key])) return false;
       } else if (key === 'w:t' || key === 'w:delText') {
         if (!text(nodeText(children), tracked)) return false;
       } else if (Object.hasOwn(RUN_CHARACTERS, key)) {
         if (!text(RUN_CHARACTERS[key], tracked)) return false;
       } else if (key === 'w:fldChar') {
         const type = getAttr(node, 'fldCharType');
-        if (tracked && (phase === 'before' || phase === 'instruction' || phase === 'result' || phase === 'citationResult')) return false;
-        if (type === 'begin') afterDeletedValue = false;
+        if (tracked && (phase === 'before' || phase === 'instruction' || phase === 'result')) return false;
         if (type === 'begin' && phase === 'before') phase = 'instruction';
         else if (type === 'separate' && phase === 'instruction') phase = 'result';
         else if (type === 'end' && (phase === 'instruction' || phase === 'result')) phase = 'after';
@@ -11247,12 +11264,12 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
         } else if (type === 'separate' && phase === 'fieldInstruction' && valueFieldPayload(fieldInstruction)) {
           phase = 'valueResult';
         } else if (type === 'end' && phase === 'valueResult') {
-          afterDeletedValue = tracked === 'w:del';
           phase = 'after';
-        } else if (type === 'separate' && phase === 'fieldInstruction' && !tracked && /^\s*ADDIN\s+ZOTERO_ITEM\s+CSL_CITATION\s*\{/.test(fieldInstruction)) {
+        } else if (type === 'separate' && phase === 'fieldInstruction' && /^\s*ADDIN\s+ZOTERO_ITEM\s+CSL_CITATION\s*\{/.test(fieldInstruction)) {
           phase = 'citationResult';
         } else if (type === 'end' && phase === 'citationResult') {
-          citations++;
+          // A deleted one is the text it showed
+          if (tracked !== 'deletion') citations++;
           phase = 'after';
         } else return false;
       } else if (key === 'w:instrText' || key === 'w:delInstrText') {
@@ -11262,9 +11279,7 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
       } else if (key === 'w:bookmarkStart') {
         bookmarks.push(getAttr(node, 'name'));
       } else if (key === 'm:oMath' || key === 'm:oMathPara') {
-        if (phase !== 'after' || tracked) return false;
-        afterDeletedValue = false;
-        if (!visit(children)) return false;
+        if (phase !== 'after' || !visit(children, tracked)) return false;
       } else if (!visit(children, tracked)) {
         return false;
       }
@@ -11464,8 +11479,8 @@ function takesCaption(item: ContentItem | undefined, imageFormatMapping: Map<str
     && imageFormatMapping?.get(item.rId) !== 'html';
 }
 
-type CaptionPiece = { text: string; formatting?: Partial<RunFormatting>; href?: string; revision?: RevisionInfo['type']; value?: true }
-  | { latex: string } | { citation: string };
+type CaptionPiece = ({ text: string; formatting?: Partial<RunFormatting>; value?: true }
+  | { latex: string } | { citation: string }) & { href?: string; revision?: string };
 
 /** A caption's text, its runs as export writes them or import reads them,
  *  for one to be compared with the other, as Word shows it: each piece of
@@ -11478,10 +11493,10 @@ type CaptionPiece = { text: string; formatting?: Partial<RunFormatting>; href?: 
  *  escape or a reference Markdown writes, or `_` for `*`, reads back as
  *  the same text and formatting, so it shapes the same. A highlight's
  *  color is its Markdown name, as `pieces` have it. A value (`value`) is
- *  its shortcode, apart from text that reads the same, and it and a changed
- *  one's new text keep whether they're inserted or deleted. */
+ *  its shortcode, apart from text that reads the same. Each keeps whether
+ *  it's inserted or deleted. */
 function captionTextShape(pieces: (CaptionPiece | undefined)[]): string | undefined {
-  const shape: Array<{ text: string; key: string } | { latex: string } | { citation: string }> = [];
+  const shape: Array<{ text: string; key: string } | Exclude<CaptionPiece, { text: string }>> = [];
   let last: { text: string; key: string } | undefined;
   const add = (text: string, key: string) => {
     if (last && last.key === key) last.text += text;
@@ -11510,28 +11525,40 @@ function captionTextShape(pieces: (CaptionPiece | undefined)[]): string | undefi
   return JSON.stringify(shape);
 }
 
+/** An equation with tracked changes in it, by its `parts`, but for who made them */
+const changedLatex = (parts: MdRun['mathParts']): string | undefined => parts && JSON.stringify(parts.map(({ metadata: _credit, ...part }) => part));
+
 /** A run of export's as pieces of a caption's text (see captionTextShape),
  *  one undefined for what a caption's text can't have. A tracked change's
- *  are its deleted side's, then its inserted one's. */
-function exportedCaptionPieces(run: MdRun, revision?: RevisionInfo['type'], around?: MdRun): (CaptionPiece | undefined)[] {
-  const inner = (runs: MdRun[] | undefined, type: RevisionInfo['type']) => (runs ?? [undefined]).flatMap(one => one ? exportedCaptionPieces(one, type, run) : [undefined]);
-  if (!revision && run.type === 'critic_del') return inner(run.innerRuns, 'deletion');
-  if (!revision && run.type === 'critic_add') return inner(run.innerRuns, 'addition');
-  if (!revision && run.type === 'critic_sub') return [...inner(run.oldRuns, 'deletion'), ...inner(run.newRuns, 'addition')];
-  if (run.type === 'comment_range_start' || run.type === 'comment_range_end') return [];
-  if (!revision && run.type === 'citation') return [{ citation: run.text }];
-  if (!revision && run.type === 'math' && !run.display) return [{ latex: run.text }];
-  if (run.type !== 'text') return [undefined];
-  // The formatting around a tracked change, and its own
+ *  are its deleted side's, then its inserted one's. `around` is the change
+ *  or the highlight it's in. With `credited`, each has who made its change. */
+function exportedCaptionPieces(run: MdRun, credited = false, around?: MdRun & { change?: RevisionInfo['type'] }): (CaptionPiece | undefined)[] {
+  const revision = around?.change;
+  // The formatting around it, and its own
   const formatting: Partial<RunFormatting> = around ? {
     bold: run.bold || around.bold, italic: run.italic || around.italic, underline: run.underline || around.underline,
     strikethrough: run.strikethrough || around.strikethrough, highlight: run.highlight || around.highlight,
     highlightColor: run.highlightColor ?? around.highlightColor, superscript: run.superscript || around.superscript,
     subscript: run.subscript || around.subscript, code: run.code || around.code,
   } : run;
+  const href = run.href ?? around?.href;
+  const inner = (runs: MdRun[] | undefined, inside: Partial<MdRun> & { change?: RevisionInfo['type'] }) =>
+    (runs ?? [undefined]).flatMap(one => one ? exportedCaptionPieces(one, credited, { ...around, ...run, ...formatting, href, ...inside }) : [undefined]);
+  if (!revision && run.type === 'critic_del') return inner(run.innerRuns, { change: 'deletion' });
+  if (!revision && run.type === 'critic_add') return inner(run.innerRuns, { change: 'addition' });
+  if (!revision && run.type === 'critic_sub') return [...inner(run.oldRuns, { change: 'deletion' }), ...inner(run.newRuns, { change: 'addition' })];
+  if (run.type === 'critic_highlight') return inner(run.innerRuns, { highlight: true, author: around?.author, date: around?.date });
+  if (run.type === 'comment_range_start' || run.type === 'comment_range_end') return [];
+  const change = revision ? { revision: credited ? revision + JSON.stringify([around.author, around.date]) : revision } : {};
+  if (run.type === 'citation' && revision !== 'deletion') return [{ citation: citationAsRead(run.text), ...change }];
+  if (run.type === 'math' && !run.display) return [{ latex: (credited && run.mathParts ? JSON.stringify(run.mathParts) : changedLatex(run.mathParts)) ?? run.text, href, ...change }];
+  if (run.type === 'softbreak' && !run.criticParagraphBreak) return [{ text: ' ', ...change }];
+  // A deleted citation is text in Word, and a note's reference (see
+  // captionFallbackText in md-to-docx.ts)
+  if (run.type !== 'text' && run.type !== 'citation' && run.type !== 'footnote_ref') return [undefined];
   // Text nearly a shortcode is text in Word too (see valueFieldXml)
   const value = run.value && !run.value.problem ? run.value : undefined;
-  return [{ text: value?.src ?? run.text, formatting, href: run.href ?? around?.href, ...(revision ? { revision } : {}), ...(value ? { value: true as const } : {}) }];
+  return [{ text: value?.src ?? (run.type === 'citation' ? '[' + run.text + ']' : run.type === 'footnote_ref' ? '[^' + (run.footnoteLabel ?? '') + ']' : run.text), formatting, href, ...change, ...(value ? { value: true as const } : {}) }];
 }
 
 // Characters that stand for a caption's [, ] and \ while buildMarkdown
@@ -11544,16 +11571,42 @@ function exportedCaptionPieces(run: MdRun, revision?: RevisionInfo['type'], arou
 // whose span holds the label's brackets and has no escapes, they stay.
 const CAPTION_STAND_INS: ReadonlyArray<readonly [string, string]> = [['[', '\u2E28'], [']', '\u2E29'], ['\\', '\u2E1E']];
 const CAPTION_STAND_IN_RE = /[\u2E28\u2E29\u2E1E]/;
+// What stands for the label or the ] after a caption while it's written, by
+// which its last line is, as one of * alone is text only with some after it
+const CAPTION_END = '\u2E29\u2E28';
+/** `markdown` before that and its space, or undefined where it isn't there */
+const beforeCaptionEnd = (markdown: string): string | undefined => {
+  const end = markdown.lastIndexOf(CAPTION_END);
+  return end < 0 ? undefined : markdown.slice(0, end).replace(/(?: |&#32;)$/, '');
+};
 
 /** A caption's text, each value's field in it as its shortcode or its
  *  change (see resolveValueFields), whose placeholders `written` maps to
  *  their shortcodes, with the warnings of those changed, and the ID each
- *  comment on it has in Markdown, by Word's */
-interface CaptionText { items: ContentItem[]; written: Map<string, ValueFieldPayload>; warnings: string[]; commentIds?: ReadonlyMap<string, string> }
+ *  comment on it has in Markdown, by Word's, and how the paper is laid out,
+ *  where it's to be written as the paper has it, and its links' definitions */
+interface CaptionText { items: ContentItem[]; written: Map<string, ValueFieldPayload>; warnings: string[]; commentIds?: ReadonlyMap<string, string>; layout?: DocumentLayout; definitions?: Record<string, unknown> }
 
-function captionText(caption: readonly ContentItem[], commentIds?: ReadonlyMap<string, string>): CaptionText {
-  const text: CaptionText = { items: [...caption], written: new Map(), warnings: [], commentIds };
-  resolveValueFields(text.items, text.warnings, text.written);
+/** What restoreWritten writes a paper's Markdown by */
+interface PaperForms { layout: DocumentLayout; savedByLibreOffice: boolean; folder: string | undefined }
+/** And what a caption alone is written by: how to read the citations in its
+ *  text, and `inCaption`, the paper's layout without its blocks, but for the
+ *  definitions of links the caption can use, and those as export reads them */
+interface CaptionForms extends PaperForms { citationsIn: (item: ContentItem) => ContentItem[]; inCaption: (items: readonly ContentItem[]) => Pick<CaptionText, 'layout' | 'definitions'> }
+
+function captionText(caption: readonly ContentItem[], commentIds?: ReadonlyMap<string, string>, paper?: CaptionForms): CaptionText {
+  const text: CaptionText = { items: caption.map(item => ({ ...item })), written: new Map(), warnings: [], commentIds };
+  resolveValueFields(text.items, text.warnings, text.written, undefined, paper?.layout);
+  if (paper) {
+    restoreWritten(text.items, paper.layout, paper.savedByLibreOffice, paper.folder);
+    text.items = text.items.flatMap(paper.citationsIn);
+    Object.assign(text, paper.inCaption(text.items));
+  }
+  // Without the paper's lines and links' marks, which say how it writes them
+  else for (const item of text.items) {
+    if (item.type === 'text') item.text = item.text.replaceAll(SOFT_LINE_END, ' ');
+    if ('href' in item && item.href) item.href = addressOf(item.href);
+  }
   return text;
 }
 
@@ -11585,6 +11638,15 @@ function exportedAlt(caption: readonly ContentItem[]): string | undefined {
   const shown = new Map([...text.written.values()].map(value => [value.src, value.shown]));
   const run = markdown === undefined ? undefined : figureImageRun(markdown, 'fig-x');
   return run?.figure?.altWithValues?.(({ src }) => shown.get(src) ?? src) ?? run?.figure?.alt ?? run?.imageAlt;
+}
+
+/** The first that `read` gives of any of `items` */
+function firstOf<T, R>(items: readonly T[], read: (item: T) => R | undefined): R | undefined {
+  for (const item of items) {
+    const result = read(item);
+    if (result !== undefined) return result;
+  }
+  return undefined;
 }
 
 /** Whether a paragraph's nodes hold a SEQ field, as a caption's number is */
@@ -11637,28 +11699,40 @@ function valuesLeftInAltText(content: readonly ContentItem[], captions: Readonly
   return warnings;
 }
 
-/** The Markdown of a caption's text on one line, its values' shortcodes
- *  written back, so that what holds it, as a diagram's fence's option,
- *  quotes them as it does the rest */
-function captionLine({ items, written, commentIds }: CaptionText): string {
+/** The Markdown of a caption's text on one line, or on the paper's, its
+ *  values' shortcodes written back, so that what holds it, as a diagram's
+ *  fence's option, quotes them as it does the rest */
+function captionLine({ items, written, commentIds, layout }: CaptionText): string {
   const valuePlaceholders = new Map([...written].map(([placeholder, { shown }]) => [placeholder, shown]));
   const commented = commentIds?.size ? { alwaysUseCommentIds: true, commentIdMapping: new Map(commentIds) } : {};
-  return restoreValueFields(buildMarkdown(items, new Map(), { valuePlaceholders, ...commented }).replace(/\n+$/, ''), written);
+  const all: ContentItem[] = layout ? [...items, { type: 'text', text: ' ' + CAPTION_END, formatting: DEFAULT_FORMATTING, commentIds: new Set() }] : [...items];
+  const markdown = buildMarkdown(all, new Map(), { valuePlaceholders, layout, ...commented });
+  // Without the links' definitions after it
+  return restoreValueFields(layout ? beforeCaptionEnd(markdown) ?? '' : markdown.replace(/\n+$/, ''), written);
 }
 
 /** The Markdown of a caption's text for an image's label, each
  *  [, ] and \ of its text escaped, or undefined where the text holds one
- *  of the characters that stand for them */
-function captionMarkdown({ items, written, commentIds }: CaptionText): string | undefined {
+ *  of the characters that stand for them. But a deleted citation, which is
+ *  text in Word, stays as it is, as in any paragraph, so that it's a
+ *  citation again where the change is rejected. */
+function captionMarkdown(caption: CaptionText): string | undefined {
+  const { items } = caption;
   if (items.length === 0) return '';
   if (items.some(item => item.type === 'text' && CAPTION_STAND_IN_RE.test(item.text))) return undefined;
   const marked = items.map(item => {
     if (item.type !== 'text' || item.formatting.code || !/[[\]\\]/.test(item.text)) return item;
-    let text = item.text;
-    for (const [character, standIn] of CAPTION_STAND_INS) text = text.split(character).join(standIn);
-    return { ...item, text };
+    let text = '', at = 0;
+    const escaped = (own: string) => CAPTION_STAND_INS.reduce((marked, [character, standIn]) => marked.split(character).join(standIn), own);
+    for (let open = item.revision?.type === 'deletion' ? item.text.indexOf('[') : -1; open >= 0; open = item.text.indexOf('[', Math.max(at, open + 1))) {
+      const end = citationEndInText(item.text, open);
+      if (end < 0 || !citationKeyRanges(item.text, open, end)) continue;
+      text += escaped(item.text.slice(at, open)) + item.text.slice(open, end + 1);
+      at = end + 1;
+    }
+    return { ...item, text: text + escaped(item.text.slice(at)) };
   });
-  let markdown = captionLine({ items: marked, written, commentIds, warnings: [] });
+  let markdown = captionLine({ ...caption, items: marked });
   for (const [character, standIn] of CAPTION_STAND_INS) markdown = markdown.split(standIn).join('\\' + character);
   return markdown;
 }
@@ -11681,7 +11755,7 @@ function captionComments(item: ContentItem): readonly string[] {
 function withTableCaption(table: string, caption: TableCaption | undefined, bodies: string[], renderOpts?: RenderOpts): string {
   const { captionLayout: layout, layouts } = renderOpts ?? {};
   const line = caption && tableCaptionLine(caption.caption, caption.label, caption.number);
-  const written = line && (layouts ? textWriter(layout, layouts.emphasis, startsBlockInParagraph)(line, true) + (layout?.after ?? '') : line);
+  const written = line && (layouts ? withLineEnds(textWriter(layout, layouts.emphasis, startsBlockInParagraph, caption.isWritten ? 'last' : undefined)(line.replaceAll('\n', SOFT_LINE_END), true), '', layout?.joins) + (layout?.after ?? '') : line);
   return table + (written ? '\n' + (layout?.above ?? '\n') + written : '') + (bodies.length > 0 ? '\n\n' + bodies.join('\n') : '');
 }
 
@@ -11727,10 +11801,11 @@ interface CaptionsRead {
  *
  * A value's field is read as in a paragraph (see resolveValueFields): its
  * shortcode, or, where a coauthor changed its text, tracked or not, a
- * change to review. That change is the one exception to the rule: export
- * writes one in a caption as its Markdown, with a warning, until it's
- * accepted or rejected. Any other tracked change leaves the series as text.
- * A comment doesn't: its range goes in the caption's Markdown.
+ * change to review. A tracked change of the text and a comment's range go
+ * in the caption's Markdown. A tracked change of the label or the number
+ * leaves the series as text. One of the break beside a caption or a
+ * figure's picture goes with the paragraph it's all of, or else does too
+ * (see withoutBreakChange).
  *
  * Where every caption of a series has a picture or a table before it and
  * one after it, either place would pair each with one, so the series
@@ -11769,6 +11844,7 @@ function readCaptions(
   stored: { figureLocation?: CaptionLocation; tableLocation?: CaptionLocation; delim?: string; numbers?: ReadonlyMap<string, StoredCaptionNumber> },
   titles: { figure: string; table: string },
   storedCommentIds: ReadonlyMap<string, string>,
+  paper: PaperForms | undefined,
   tablesInStyleBlocks?: (removed: ReadonlySet<ContentItem>) => ReadonlySet<ContentItem>,
 ): {
   commentIds?: Map<string, string>; figure?: CaptionsRead; table?: CaptionsRead; targets?: Map<string, CrossRefTarget>; labels?: Set<string>;
@@ -11802,6 +11878,7 @@ function readCaptions(
     localKind?: Kind;
     delim?: string; // undefined where it has no text
     caption: ContentItem[]; // its text's items
+    asRead: ContentItem[]; // and those before captionItem
     onLabel: Set<string>; // the comments on its label
     // The index of the picture's item, or the table's, before it and after it
     figure: { bottom?: number; top?: number };
@@ -11825,12 +11902,32 @@ function readCaptions(
     else (series.get(paragraph.identifier) ?? series.set(paragraph.identifier, []).get(paragraph.identifier)!).push(candidate);
   }
 
+  /** `item`, the para item at `at`, without the tracked change of the break
+   *  before it, where all that's in the paragraph on one side of the break is
+   *  of that change, as in one a coauthor adds after a caption or before a
+   *  picture. The change is that paragraph's then, whose text says it, as
+   *  neither a caption nor a figure's image can have one at its edge. */
+  function withoutBreakChange<T extends ContentItem>(item: T, at: number): T {
+    const change = item.type === 'para' ? item.breakRevision : undefined;
+    if (!change) return item;
+    const isChanged = (from: number, step: 1 | -1): boolean => {
+      for (let k = from; content[k] && !isStructuralBoundaryItem(content[k]); k += step) {
+        const part = content[k];
+        if (!('revision' in part && part.revision?.type === change.type) && !(part.type === 'text' && !part.text)) return false;
+      }
+      return true;
+    };
+    // An empty paragraph after it is no item of its own
+    return (item as { emptyParagraphCount?: number }).emptyParagraphCount || isChanged(at - 1, -1) || isChanged(at + 1, 1) ? { ...item, breakRevision: undefined } : item;
+  }
+
   function captionItem(item: ContentItem): ContentItem[] {
     // Export writes missing items in their own text run, plus a note for
     // each key. Preserve those brackets too, but keep literal ones escaped.
     // A program that saves the file can join the run to the text beside it,
-    // which the mark before it tells from literal ones.
-    if (item.type !== 'text' || item.value || item.href || item.formatting.code || !item.text.includes('[')) return [item];
+    // which the mark before it tells from literal ones. A deleted one is
+    // text in any paragraph (see captionMarkdown).
+    if (item.type !== 'text' || item.value || item.href || item.formatting.code || item.revision?.type === 'deletion' || !item.text.includes('[')) return [item];
     const start = item.text.indexOf('['), end = citationEndInText(item.text, start), before = item.text.slice(0, start), after = item.text.slice(end + 1);
     if (end < 0 || (before || after) && !item.writtenMark || !citationKeyRanges(item.text, start, end)) return [item];
     const inner = item.text.slice(start + 1, end);
@@ -11840,13 +11937,57 @@ function readCaptions(
     return [...beside(before), { ...item, type: 'citation', text: item.text.slice(start, end + 1), pandocKeys: inner.split('; ') }, ...beside(after)];
   }
 
+  /** A caption's `items` with the space its separator ends with, `length`
+   *  characters at `at`, out of the tracked change that took it in, as where
+   *  someone types ` Mean` after the colon. Each change from there on, and
+   *  the text after them, starts with that space then, or the caption has
+   *  none with some of them accepted, and this gives undefined. So each has
+   *  the next one's after it instead: `:{++ Mean++} rates` is `: {++Mean
+   *  ++}rates`, which reads the same whichever of them are accepted. */
+  function withSpaceOutOfChange(items: ContentItem[], at: number, length: number): ContentItem[] | undefined {
+    const revisionOf = (item: ContentItem) => (item as { revision?: RevisionInfo }).revision;
+    let first = 0;
+    for (; first < items.length; first++) {
+      const item = items[first];
+      if (item.type !== 'text' || at < item.text.length) break;
+      at -= item.text.length;
+    }
+    if (length === 0 || !items[first] || !revisionOf(items[first])) return items;
+    if (at > 0) return undefined;
+    const space = (items[first] as TextItem).text.slice(0, length);
+    const plain: ContentItem = { type: 'text', text: space, formatting: DEFAULT_FORMATTING, commentIds: new Set() };
+    const out = [...items.slice(0, first), plain];
+    // The last item of a change, and where it ends in `out`
+    let last: ContentItem | undefined, end = out.length;
+    for (let k = first; k < items.length; k++) {
+      const item = items[k];
+      // A comment on no text is in none of them
+      if (item.type === 'text' && !item.text && !item.value) {
+        out.push(item);
+        continue;
+      }
+      if (last && revisionOf(item) && revisionsEqual(revisionOf(item), revisionOf(last))) {
+        end = out.push(last = item);
+        continue;
+      }
+      if (item.type !== 'text' || item.value || !item.text.startsWith(space)) return undefined;
+      if (last) out.splice(end, 0, { ...plain, revision: revisionOf(last), commentIds: (last as TextItem).commentIds } as ContentItem);
+      const text = item.text.slice(space.length);
+      if (text || item.commentIds.size > 0) out.push({ ...item, text, ...text ? {} : { revision: undefined } });
+      if (!item.revision) return [...out, ...items.slice(k + 1)];
+      last = item;
+      end = out.length;
+    }
+    return out;
+  }
+
   function captionCandidate(paragraph: CaptionParagraph, start: number, end: number): Candidate | undefined {
     // The paragraph has already passed the caption style and SEQ checks.
     // Ignore its style only here. If its series can't be reconstructed,
     // the original paragraph still needs its ordinary style directive.
     const first = content[start];
     const own = first.type === 'para';
-    const marker = own && first.customStyleName ? { ...first, customStyleName: undefined } : first;
+    const marker = own ? withoutBreakChange({ ...first, customStyleName: undefined }, start) : first;
     if (own && !isPlainParaItem(marker)) return undefined;
     const items = content.slice(own ? start + 1 : start, end);
     const { before, result } = paragraph;
@@ -11881,11 +12022,14 @@ function readCaptions(
     const caption: ContentItem[] = [];
     const onLabel = new Set<string>();
     let at = 0;
-    for (const item of items) {
+    const space = labelText.length + separator.trimEnd().length;
+    const spaced = withSpaceOutOfChange(items, space, labelText.length + separator.length - space);
+    if (!spaced) return undefined;
+    for (const item of spaced) {
       if (item.type === 'text') {
         const from = at;
         at += item.text.length;
-        if (from < labelEnd && (hasFormatting(item.formatting) || item.href || item.revision)) return undefined;
+        if (from < labelEnd && item.revision || from < space && (hasFormatting(item.formatting) || item.href)) return undefined;
         if (from < labelEnd) for (const id of item.commentIds) onLabel.add(id);
         // Or a value's with no text left, as one a coauthor deleted, or a
         // comment on no text
@@ -11897,18 +12041,9 @@ function readCaptions(
       }
     }
     let citations = 0;
-    // Only a value's, or its new number's after it (see captionParagraphOf)
-    const changed = (item: TextItem, k: number): boolean => {
-      while (k > 0 && !item.value && item.revision?.type === 'addition' && caption[k - 1].type === 'text') item = caption[--k] as TextItem;
-      return !!item.value;
-    };
-    for (const [k, item] of caption.entries()) {
-      if (item.type === 'citation' && item.pandocKeys.length && !item.revision) {
-        citations++;
-        continue;
-      }
-      if (item.type === 'text' ? item.revision && !changed(item, k) || item.text.includes('\n')
-        : !(item.type === 'math' && !item.display && !item.revision && !item.href)) return undefined;
+    for (const item of caption) {
+      if (item.type === 'citation' && item.pandocKeys.length) citations += item.revision?.type === 'deletion' ? 0 : 1;
+      else if (item.type === 'text' ? item.text.includes('\n') : item.type !== 'math' || item.display) return undefined;
     }
     if (citations !== paragraph.citations) return undefined;
     const hasText = citations > 0 || caption.some(item => item.type === 'math' || item.type === 'text' && (item.value || isCaptionText(item.text)));
@@ -11924,13 +12059,16 @@ function readCaptions(
     const figure: Candidate['figure'] = {};
     const table: Candidate['table'] = {};
     const adjoins = (item: ContentItem | undefined) => isPlainParaItem(item) && !(item as { emptyParagraphCount?: number }).emptyParagraphCount;
+    const next = content[end];
+    if (next?.type === 'para' && next.breakRevision && withoutBreakChange(next, end).breakRevision) return undefined;
     const takesTableCaption = (item: ContentItem | undefined) => item?.type === 'table' && !captionless.has(item);
-    if (own && adjoins(marker) && takesCaption(content[start - 1], imageFormatMapping) && (start === 1 || isPlainParaItem(content[start - 2]))) figure.bottom = start - 1;
-    if (adjoins(content[end]) && takesCaption(content[end + 1], imageFormatMapping)
-      && (end + 2 >= content.length || isStructuralBoundaryItem(content[end + 2]))) figure.top = end + 1;
+    if (own && adjoins(marker) && takesCaption(content[start - 1], imageFormatMapping) && (start === 1 || isPlainParaItem(withoutBreakChange(content[start - 2], start - 2)))) figure.bottom = start - 1;
+    const afterPicture = content[end + 2];
+    if (adjoins(content[end]) && takesCaption(content[end + 1], imageFormatMapping) && (afterPicture === undefined || isStructuralBoundaryItem(afterPicture))
+      && !(afterPicture?.type === 'para' && withoutBreakChange(afterPicture, end + 2).breakRevision)) figure.top = end + 1;
     if (own && adjoins(marker) && takesTableCaption(content[start - 1])) table.bottom = start - 1;
     if (takesTableCaption(content[end])) table.top = end;
-    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption.flatMap(captionItem) : [], onLabel, figure, table };
+    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption.flatMap(captionItem) : [], asRead: hasText ? caption : [], onLabel, figure, table };
   }
 
   // Each series' place by its kind, where all its captions go with pictures,
@@ -12007,19 +12145,33 @@ function readCaptions(
 
   // Each caption's text's Markdown, which export reads back as Word has it,
   // or undefined for a kind one of whose captions doesn't
-  const read = (item: ContentItem, written: CaptionText['written']): CaptionPiece | undefined => {
-    if (item.type === 'citation') return { citation: item.pandocKeys.join('; ') };
-    if (item.type === 'math') return { latex: item.latex };
-    if (item.type !== 'text') return undefined;
-    // A highlight's color by its Markdown name, as export's runs have it
-    const color = item.formatting.highlightColor;
-    const formatting = color ? { ...item.formatting, highlightColor: resolveMarkdownColor(color) ?? color } : item.formatting;
+  // Where a link as the paper writes it goes, read alone, as one in a
+  // section goes from the section's folder, and Word's from the paper's
+  const linkOf = (href: string, definitions: CaptionText['definitions']): string | undefined => href === addressOf(href) ? href
+    : parseMd('[x]' + linkTail(href.replaceAll(SOFT_LINE_END, '\n')), undefined, false, undefined, definitions)[0]?.runs[0]?.href;
+  // A highlight's color by its Markdown name, as export's runs have it
+  const inMarkdown = (formatting: RunFormatting | undefined): RunFormatting | undefined => formatting?.highlightColor
+    ? { ...formatting, highlightColor: resolveMarkdownColor(formatting.highlightColor) ?? formatting.highlightColor } : formatting;
+  const read = (item: ContentItem, { written, definitions }: CaptionText): CaptionPiece | undefined => {
+    if (item.type !== 'citation' && item.type !== 'math' && item.type !== 'text') return undefined;
+    const revision = item.revision ? { revision: item.revision.type } : {};
+    if (item.type === 'citation') {
+      const keys = item.pandocKeys.join('; ');
+      const formatting = { ...inMarkdown(item.formatting), ...Object.fromEntries((item.alone ?? []).map(style => [style, true])) };
+      return item.revision?.type === 'deletion' ? { text: '[' + keys.replaceAll(SOFT_LINE_END, ' ') + ']', formatting, ...revision } : { citation: citationAsRead(keys), ...revision };
+    }
+    if (item.type === 'math') {
+      const latex = placeRevisionHeaders(item.latex).replace(REVISION_MARKS_RE, '');
+      return { latex: changedLatex(splitCriticMarkupInMath(latex)) ?? latex, href: item.href && linkOf(item.href, definitions), ...revision };
+    }
     const value = written.get(item.text);
-    return { text: value?.src ?? item.text, href: item.href, formatting, ...(item.revision ? { revision: item.revision.type } : {}), ...(value ? { value: true as const } : {}) };
+    // What Word has nothing of, as a label no comment has (see strayItems)
+    if (value && !value.src.startsWith('{{<')) return { text: '' };
+    return { text: value?.src ?? item.text.replaceAll(SOFT_LINE_END, ' '), href: item.href && linkOf(item.href, definitions), formatting: inMarkdown(item.formatting), ...revision, ...(value ? { value: true as const } : {}) };
   };
   const readsBack = (exportedRuns: MdRun[], text: CaptionText): boolean => {
     const exported = captionTextShape(exportedRuns.flatMap(run => exportedCaptionPieces(run)));
-    return exported !== undefined && exported === captionTextShape(text.items.map(item => read(item, text.written)));
+    return exported !== undefined && exported === captionTextShape(text.items.map(item => read(item, text)));
   };
   // The Markdown IDs of the comments on the captions, each export's or a
   // number none of export's is, for the rest of the Markdown to use too
@@ -12028,7 +12180,7 @@ function readCaptions(
   let nextId = 1;
   /** The caption's text, its comments in ID syntax: those on its label or
    *  its picture alone, which Markdown can't hold there, at its start */
-  const commentedText = (candidate: Candidate, image?: ContentItem & { type: 'image' }): CaptionText => {
+  const commentedText = (candidate: Candidate, image?: ContentItem & { type: 'image' }): CaptionText[] => {
     const onText = new Set(candidate.caption.flatMap(item => 'commentIds' in item ? [...item.commentIds ?? []] : []));
     const atStart = [...new Set([...candidate.onLabel, ...image?.commentIds ?? []])].filter(id => !onText.has(id));
     const own = new Map<string, string>();
@@ -12041,41 +12193,96 @@ function readCaptions(
       commentIds.set(id, name);
       own.set(id, name);
     }
-    return captionText([...atStart.map((id): ContentItem => ({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set([id]) })), ...candidate.caption], own);
+    const starts = atStart.map((id): ContentItem => ({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set([id]) }));
+    // As the paper writes it, and as import does, where that doesn't read back
+    return [...forms ? [captionText([...starts, ...candidate.asRead], own, forms)] : [], captionText([...starts, ...candidate.caption], own)];
+  };
+  const definitionLines = paper ? [paper.layout.end, ...paper.layout.blocks.flatMap(block => [block.above, block.below])].flatMap(gap => gap?.includes(']:') ? linkDefinitionsIn(gap) : []) : [];
+  const definitions = linkDefinitionsOf.get(parseMd(definitionLines.join('\n'))) ?? {};
+  // Each by its label, and those whose label a caption can have in another form
+  const linesOf = new Map<string, string>(), alwaysUsed: string[] = [];
+  for (const line of definitionLines) {
+    const [label] = definitionLabels({ blocks: [], end: line });
+    if (label === undefined || linesOf.has(label)) continue;
+    linesOf.set(label, line);
+    if (/[\\*`~=<$&]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u.test(label)) alwaysUsed.push(label);
+  }
+  const forms: CaptionForms | undefined = paper && { ...paper, citationsIn: captionItem, inCaption: items => {
+    // Its text, and what its links have after theirs
+    const text = items.map(item => ('text' in item ? item.text : ' ') + ('href' in item && item.href ? '[]' + item.href.slice(addressOf(item.href).length) : '')).join('');
+    const used = new Set([...alwaysUsed, ...Array.from(text.matchAll(/\[([^[\]]*)\]/g), ([, label]) => normalizeReference(label))].filter(label => linesOf.has(label)));
+    // Its emphasis as import has it, which it takes the paper's of with the
+    // rest (see withPaperForms and withTableCaption)
+    return { layout: { ...paper.layout, blocks: [], emphasis: undefined, isFirst: true, end: used.size > 0 ? '\n\n' + [...used].map(label => linesOf.get(label)).join('\n') + '\n' : undefined },
+      definitions: Object.fromEntries([...used].map(label => [label, definitions[label]])) };
+  } };
+  /** `caption` of a figure's `image`, edited in Word since, with its
+   *  characters, emphasis and code as the paper has them (see textWriter).
+   *  One that wasn't edited goes as the paper has it (see writtenImage). */
+  const withPaperForms = (caption: string, image: ContentItem & { type: 'image' }, text: CaptionText): string => {
+    if (!paper || image.diagram) return caption;
+    const own = withReferencesByText(caption);
+    const [source] = partsOf<WrittenImage>(writtenOfMark(image.writtenMark, paper.layout), WRITTEN_IMAGE) ?? [];
+    const end = source?.startsWith('![') ? imageLabelEnd(source) : -1;
+    if (end < 0) return own;
+    readWithDefinitions(Object.keys(text.definitions ?? {}));
+    const { emphasis } = paper.layout, write = textWriter(textForms(source!.slice(2, end), emphasis), emphasis, startsBlockInParagraph, text.layout ? 'last' : undefined);
+    const joins = source!.slice(2, end).match(/[ \t]*\n[ \t]*/g) ?? undefined;
+    const written = beforeCaptionEnd(withLineEnds(write(caption.replaceAll('\n', SOFT_LINE_END) + ' ' + CAPTION_END), '', joins));
+    readWithDefinitions([]);
+    return written !== undefined && figureImageRun(written, 'fig-x', text.definitions, undefined, true)?.figure ? written : own;
+  };
+  /** A diagram's caption as its fence's options had it, where Word shows it
+   *  alike, so its fig-cap stays as written (see withFigureOptions), with
+   *  each change, an equation's too, by who made it, as far as import's own
+   *  form of it, `own`, tells */
+  const captionInFence = (image: ContentItem & { type: 'image' }, text: CaptionText): string | undefined => {
+    const written = image.diagram && diagramFigure(image.diagram.code).caption;
+    if (written === undefined || text.commentIds?.size) return undefined;
+    const was = figureImageRun(written, 'fig-x', written.includes(']') ? definitions : undefined)?.figure?.captionRuns;
+    if (!was || !readsBack(was, text)) return undefined;
+    const own = captionMarkdown(text) ?? '', now = /\{(?:\+\+|--|~~)/.test(own) ? figureImageRun(own, 'fig-x')?.figure?.captionRuns : undefined;
+    const withCredits = (runs: MdRun[]) => captionTextShape(runs.flatMap(run => exportedCaptionPieces(run, true)));
+    return !now || !readsBack(now, text) || withCredits(now) === withCredits(was) ? written : undefined;
   };
   const figures: Array<{ candidate: Candidate; image: ContentItem & { type: 'image' }; text: CaptionText; caption: string; readAlt: string }> = [];
   for (const candidate of chosen.figure?.candidates ?? []) {
     const image = content[candidate.figure[chosen.figure!.location]!] as ContentItem & { type: 'image' };
-    const text = commentedText(candidate, image);
-    // A diagram's caption as its fence's options had it, where Word shows
-    // it alike, so its fig-cap stays as written (see withFigureOptions)
-    const written = image.diagram && diagramFigure(image.diagram.code).caption;
-    const writtenRun = written !== undefined ? figureImageRun(written, 'fig-x') : undefined;
-    if (written !== undefined && !text.commentIds?.size && writtenRun?.figure && readsBack(writtenRun.figure.captionRuns, text)) {
-      figures.push({ candidate, image, text, caption: written, readAlt: '' });
+    const texts = commentedText(candidate, image), text = texts[texts.length - 1];
+    const inFence = captionInFence(image, text);
+    if (inFence !== undefined) {
+      figures.push({ candidate, image, text, caption: inFence, readAlt: '' });
       continue;
     }
-    const caption = captionMarkdown(text);
-    const run = caption === undefined ? undefined : figureImageRun(caption, 'fig-x');
-    if (caption === undefined || !run?.figure || !readsBack(run.figure.captionRuns, text)) {
+    const read = firstOf(texts, text => {
+      // A diagram's goes on its option's line
+      const caption = image.diagram && text.layout ? undefined : captionMarkdown(text);
+      const run = caption === undefined ? undefined : figureImageRun(caption, 'fig-x', text.definitions, undefined, !!text.layout);
+      if (caption === undefined || !run?.figure || !readsBack(run.figure.captionRuns, text)) return undefined;
+      return { candidate, image, text, caption: withPaperForms(caption, image, text), readAlt: exportedAlt(candidate.caption) ?? run.figure.alt ?? run.imageAlt ?? '' };
+    });
+    if (!read) {
       figures.length = 0;
       delete chosen.figure;
       break;
     }
-    figures.push({ candidate, image, text, caption, readAlt: exportedAlt(candidate.caption) ?? run.figure.alt ?? run.imageAlt ?? '' });
+    figures.push(read);
   }
   const tablesRead: Array<{ candidate: Candidate; table: TableItem; text: CaptionText; caption: string }> = [];
   for (const candidate of chosen.table?.candidates ?? []) {
-    const text = commentedText(candidate);
-    const caption = captionLine(text);
-    const tokens = caption.includes('\n') ? [] : parseMd('|x|\n|-|\n|x|\n\n' + tableCaptionLine(caption, 'tbl-x'));
-    const table = tokens.length === 1 && tokens[0].type === 'table' ? tokens[0] : undefined;
-    if (!table?.tableCaption || !readsBack(table.tableCaption.runs, text)) {
+    const read = firstOf(commentedText(candidate), text => {
+      const caption = captionLine(text);
+      const tokens = caption.includes('\n') && !text.layout ? [] : parseMd('|x|\n|-|\n|x|\n\n' + tableCaptionLine(caption, 'tbl-x'), undefined, false, undefined, text.definitions);
+      const table = tokens.length === 1 && tokens[0].type === 'table' ? tokens[0] : undefined;
+      if (!table?.tableCaption || !readsBack(table.tableCaption.runs, text)) return undefined;
+      return { candidate, table: content[candidate.table[chosen.table!.location]!] as TableItem, text, caption };
+    });
+    if (!read) {
       tablesRead.length = 0;
       delete chosen.table;
       break;
     }
-    tablesRead.push({ candidate, table: content[candidate.table[chosen.table!.location]!] as TableItem, text, caption });
+    tablesRead.push(read);
   }
   // None in a style block, as the body will be with their captions out (see
   // removal), which export would give no caption
@@ -12112,7 +12319,10 @@ function readCaptions(
     const pattern = prefix === 'fig' ? FIGURE_LABEL_RE : TABLE_LABEL_RE;
     let label = candidate.paragraph.bookmarks.map(name => labelsByBookmark?.get(name) ?? labelOfBookmark(name))
       .find((found): found is string => found !== undefined && pattern.test(found));
-    label ??= captionSlug(candidate.caption.map(item => item.type === 'text' ? item.text : ' ').join(''), n + 1, prefix);
+    // Of its words without those deleted, where it has others
+    const isKept = (item: ContentItem) => !('revision' in item && item.revision?.type === 'deletion');
+    const named = candidate.caption.some(isKept) ? candidate.caption.filter(isKept) : candidate.caption;
+    label ??= captionSlug(named.map(item => item.type === 'text' ? item.text : ' ').join(''), n + 1, prefix);
     const base = label;
     if (used.has(label)) {
       let k = nextSuffix.get(base) ?? 2;
@@ -12133,7 +12343,7 @@ function readCaptions(
   // all file boundaries are checked do we know the caption's destination.
   const linkedCaptions = new Map<ContentItem, CaptionText>();
   const target = (candidate: Candidate, text: CaptionText, label: string, item: ContentItem) => {
-    if (text.items.some(run => run.type === 'text' && run.href)) linkedCaptions.set(item, text);
+    if (text.items.some(run => 'href' in run && run.href)) linkedCaptions.set(item, text);
     labels.add(label);
     for (const name of candidate.paragraph.bookmarks) targets.set(name.toLowerCase(), { label, shown: candidate.paragraph.before + candidate.paragraph.result });
   };
@@ -12151,10 +12361,16 @@ function readCaptions(
     target(candidate, text, label, image);
   });
   tablesRead.forEach(({ candidate, table: item, text, caption }, n) => {
-    item.caption = { label: labelOf(candidate, n, 'tbl'), caption, comments: [...text.commentIds!.keys()], number: candidate.number };
+    item.caption = { label: labelOf(candidate, n, 'tbl'), caption, isWritten: !!text.layout, comments: [...text.commentIds!.keys()], number: candidate.number };
     target(candidate, text, item.caption.label, item);
   });
   const removed = [...figures, ...tablesRead].map(({ candidate }) => candidate).sort((a, b) => b.start - a.start);
+  // The changes of the breaks beside them (see withoutBreakChange)
+  const breaksBeside = [...removed.flatMap(({ start, end }) => [start, end]), ...figures.map(({ candidate }) => chosen.figure!.location === 'bottom' ? candidate.start - 2 : candidate.end + 2)];
+  for (const at of breaksBeside) {
+    const item = content[at];
+    if (item?.type === 'para') delete item.breakRevision;
+  }
   for (const candidate of removed) {
     const [from, count] = removal(candidate);
     content.splice(from, count);
@@ -12174,8 +12390,11 @@ function readCaptions(
   const rebaseCaption = (item: ContentItem, folder: string) => {
     const text = linkedCaptions.get(item);
     if (!text) return;
-    for (const run of text.items) if (run.type === 'text' && run.href) run.href = inSection(folder, run.href, true);
-    if (item.type === 'image' && item.figure) item.figure.caption = captionMarkdown(text) ?? item.figure.caption;
+    for (const run of text.items) if ('href' in run && run.href) run.href = inSection(folder, run.href, true);
+    if (item.type === 'image' && item.figure) {
+      const caption = captionInFence(item, text) ?? captionMarkdown(text);
+      if (caption !== undefined) item.figure.caption = withPaperForms(caption, item, text);
+    }
     if (item.type === 'table' && item.caption) item.caption.caption = captionLine(text);
   };
   const valueWarnings = [...figures, ...tablesRead].sort((a, b) => a.candidate.start - b.candidate.start).flatMap(({ text }) => text.warnings);
@@ -12769,7 +12988,7 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       item.href = target !== undefined && (address === target || savedByLibreOffice && isSavedAddress(address, target, folder)) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
     }
     if (item.type === 'image') {
-      item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), 'snns?s');
+      item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), WRITTEN_IMAGE);
     }
     if (item.type !== 'math' && item.type !== 'citation' && item.type !== 'text') continue;
     const written = writtenOfMark(item.writtenMark, layouts);
@@ -13183,11 +13402,12 @@ function resolveBareLinks(markdown: string, cell = false, beforeMath = false): s
   for (let k = count - 1; k >= 0; k--) {
     if (paperKnown) parts[4 * k + 4] = noteAsText(parts[4 * k + 4]);
     const [before, link, address, closer, after] = parts.slice(4 * k, 4 * k + 5);
-    // The text after it, to a space, or through the next link if there's none
-    const space = after.search(/\s/);
-    let head = space >= 0 ? after.slice(0, space + 1)
-      : k + 1 < count && nextHead !== undefined ? after + chosen[k + 1] + nextHead
-        : k + 1 < count ? undefined : after;
+    // The text after it, with who made a change where that will be, if it
+    // ends there, to a space, or through the next link if there's none
+    const text = placeRevisionHeaders(after).replace(REVISION_MARKS_RE, ''), space = text.search(/\s/);
+    let head = space >= 0 ? text.slice(0, space + 1)
+      : k + 1 < count && nextHead !== undefined ? text + chosen[k + 1] + nextHead
+        : k + 1 < count ? undefined : text;
     if (head !== undefined && head.length > BARE_LINK_CONTEXT) head = undefined;
     nextHead = head;
     // A ! before it, escaped for the link's [, which keeps the address from
@@ -13565,10 +13785,11 @@ function withSeamsClosed(markdown: string): string {
     const before = markdown.slice(0, seam), after = markdown.slice(seam + 1);
     const closer = before.slice(-3), start = before.lastIndexOf('{' + closer.slice(0, 2));
     const type = after.slice(1, 3), last = after.indexOf(type + '}', 3) + 3;
-    if (start !== -1 && last > 2) {
-      const header = (span: string) => /^\{(?:\+\+|--)((?:\{\u0010[^\u0012]*\u0012\})?)/.exec(span)![1]; // eslint-disable-line no-control-regex
-      const first = before.slice(start), second = after.slice(0, last);
-      const credit = header(first), old = first.slice(3 + credit.length, -3), text = second.slice(3 + header(second).length, -3);
+    // A change after a replacement this made stays apart
+    const header = (span: string) => /^\{(?:\+\+|--)((?:\{\u0010[^\u0012]*\u0012\})?)/.exec(span)?.[1]; // eslint-disable-line no-control-regex
+    const first = before.slice(start), second = after.slice(0, last), credit = header(first), nextCredit = header(second);
+    if (start !== -1 && last > 2 && credit !== undefined && nextCredit !== undefined) {
+      const old = first.slice(3 + credit.length, -3), text = second.slice(3 + nextCredit.length, -3);
       const one = closer.slice(0, 2) === type ? '{' + type + credit + old + text + type + '}' : '{~~' + credit + old + '~>' + text + '~~}';
       if (inlineReading(one).read === inlineReading(first + second).read) {
         markdown = before.slice(0, start) + one + after.slice(last);
@@ -21788,7 +22009,7 @@ function buildMarkdownOnce(
   /** What writes the text of the paragraph being written, laid out as `own` */
   const writerOf = (own: BlockLayout | undefined) => {
     const isNested = quoteLinePrefix || currentPara?.listMeta || currentPara?.listContinuation;
-    const write = textWriter(isNested || !own ? own : { ...own, joins: undefined }, layouts?.emphasis, quoteLinePrefix ? startsBlockOnLine : currentPara?.listMeta ? startsBlockOutsideQuote : startsBlockInParagraph);
+    const write = textWriter(isNested || !own ? own : { ...own, joins: undefined }, layouts?.emphasis, quoteLinePrefix ? startsBlockOnLine : currentPara?.listMeta ? startsBlockOutsideQuote : startsBlockInParagraph, layouts?.isFirst && 'first');
     return !layouts || currentPara?.headingLevel || /^[ \t>]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?#{1,6}[ \t]*$/.test(lastLine(output)) || currentPara?.listMeta?.taskChecked !== undefined ? write : paragraphWriter(write);
   };
   // Whether the paragraph is in a quote or list (see InlineRangeOpts)
@@ -26153,7 +26374,7 @@ async function convertDocxWith(
       }, {
         figure: storedSettings?.crossref?.figTitle ?? DEFAULT_CAPTION_OPTIONS.figTitle,
         table: storedSettings?.crossref?.tblTitle ?? DEFAULT_CAPTION_OPTIONS.tblTitle,
-      }, commentIdMapping ?? new Map(), docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
+      }, commentIdMapping ?? new Map(), paperLayout && { layout: paperLayout, savedByLibreOffice, folder: options?.folder }, docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
         // The tables in a style block at the top level, as the blocks will be
         // written, after the body's structure is read, with `removed` out,
         // of copies of the items, which those steps change

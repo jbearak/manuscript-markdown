@@ -3,7 +3,7 @@ import * as fc from 'fast-check';
 import {
   attributeValue, captionBookmarkName, captionOptions, captionSeparator, captionSeparatorAt,
   captionSlug, delimiterOfSeparator, figureAttributesAt, isCaptionLabelId, labelOfBookmark, nextIndexFinder, parseAttributeBlock, quotedAttributeValue,
-  seqIdentifier, seqIdentifiers,
+  seqIdentifier, seqIdentifiers, withoutAttributes,
 } from './captions';
 import { parseFrontmatter, serializeFrontmatter, yamlScalar, yamlScalarText } from './frontmatter';
 
@@ -30,6 +30,10 @@ describe('parseAttributeBlock', () => {
     expect(parseAttributeBlock('#fig-a #fig-b')).toBeUndefined();
     expect(parseAttributeBlock('#fig-a and more')).toBeUndefined();
     expect(parseAttributeBlock('fig-alt="x"y')).toBeUndefined();
+  });
+
+  it('leaves out an ID and attributes by name, not what a value in quotes says', () => {
+    expect(withoutAttributes('#fig-a .wide title="a number=1 \\" #b" number=2  width=3in', ['number'])).toBe('.wide title="a number=1 \\" #b" width=3in');
   });
 
   it('reads back each value quotedAttributeValue writes, as one block on one line', () => {
