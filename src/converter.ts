@@ -7988,7 +7988,10 @@ function writtenImage(item: ContentItem & { type: 'image' }, after?: RunsAfter):
     // caption has been edited
     const own = attributes && attributeValue(attributes.block, 'fig-alt'), shown = own === undefined && item.alt === alt ? undefined : item.figure.alt ?? (own === undefined ? undefined : item.alt);
     if (attributes?.label !== item.figure.label || attributes.number !== item.figure.number || own !== shown) return undefined;
-    return '![' + (inlineReading(caption).read === inlineReading(item.figure.caption).read ? caption : item.figure.caption) + source.slice(label);
+    // An email address is a link in a paragraph, but not in an image's label,
+    // so the paper's caption can have none of the backslash import writes in it
+    const { read } = inlineReading(caption), now = item.figure.caption;
+    return '![' + ([now, now.replaceAll('\\@', '@')].some(text => inlineReading(text).read === read) ? caption : now) + source.slice(label);
   }
   // A figure's whose caption Word has no more, or import kept as text, isn't
   // one, as export would write the caption it had again

@@ -192,7 +192,7 @@ describe('a caption with CriticMarkup', () => {
 });
 
 test('a link or a line end in a caption leaves every caption as it was', async () => {
-  for (const caption of ['By [link](https://e.com/a)', 'By\nyear', 'See https://e.com/b.', '*A **b** c*', 'By [link](https://e.com/a\n"Title") a', 'By [@smith2020;\n@doe2021]', '[l](https://e.com/a "T") a[^n]', '&nbsp;By&nbsp;', 'By [_odd_ x] _y_']) {
+  for (const caption of ['By [link](https://e.com/a)', 'By\nyear', 'See https://e.com/b.', '*A **b** c*', 'By [link](https://e.com/a\n"Title") a', 'By [@smith2020;\n@doe2021]', '[l](https://e.com/a "T") a[^n]', '&nbsp;By&nbsp;', 'By [_odd_ x] _y_', 'By a@b.org']) {
     const paper = '![' + caption + '](a.png){#fig-a}\n\n![B](b.png){#fig-b}\n\n| a |\n|---|\n| b |\n\n: ' + caption + ' {#tbl-a}\n\nSee @fig-b and @tbl-a.\n\n[_odd_ x]: https://e.com/o\n';
     expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
   }
