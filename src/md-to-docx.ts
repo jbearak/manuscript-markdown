@@ -2993,15 +2993,14 @@ function linkMark(run: MdRun, state: DocxGenState): string {
 // there: another link, a note, a picture, an equation or a field
 const EDGES = /(?:<w:bookmark[^>]*\/>|<\/?w:(?:ins|del)\b[^>]*>|<w:commentRange[^>]*\/>|<w:r><w:rPr><w:rStyle w:val="CommentReference"\/><\/w:rPr><w:commentReference [^>]*\/><\/w:r>)*/y;
 const PIECE = /<w:hyperlink |<m:oMath|<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:(?:footnoteReference|endnoteReference|drawing|fldChar)\b/sy;
-/** A part's XML, whose links `relationships` has, with a bookmark around the
+/** A part's XML, whose links' addresses `hrefs` has, with a bookmark around the
  *  text of each link whose end LibreOffice loses where it saves its own file
  *  again: one right before another piece, which it takes into the link, and
  *  one with text of more than one run that goes to a place in a page or is
  *  right after another link, which it ends after the first run */
-function withLinkTexts(xml: string, state: DocxGenState, relationships: ReadonlyMap<string, string>): string {
+function withLinkTexts(xml: string, state: DocxGenState, hrefs: ReadonlyMap<string, string>): string {
   const { layouts } = state;
   if (!layouts) return xml;
-  const hrefs = new Map([...relationships].map(([href, id]) => [id, href]));
   let next = -1;
   return xml.replace(HYPERLINK_RE, (link: string, id: string, text: string, at: number) => {
     const href = hrefs.get(id) ?? '', isCut = (href.includes('#') || at === next) && (text.match(/<w:r>|<m:oMath>/g)?.length ?? 0) > 1;
@@ -6323,8 +6322,9 @@ export async function convertMdToDocx(
   const unwritten = new Set<number>();
   for (const id of state.commentIdMap.values()) if (!commentsWritten.has(id)) unwritten.add(id);
   for (const { replyId } of state.replyRanges) if (!commentsWritten.has(replyId)) unwritten.add(replyId);
-  for (const entry of state.footnoteEntries) entry.bodyXml = withLinkTexts(withoutCommentMarkers(entry.bodyXml, unwritten), state, state.noteRelationships);
-  let finalDocumentXml = withLinkTexts(withoutCommentMarkers(documentXmlWithRefs, unwritten), state, state.relationships);
+  const [noteHrefs, hrefs] = [state.noteRelationships, state.relationships].map(relationships => new Map([...relationships].map(([href, id]) => [id, href])));
+  for (const entry of state.footnoteEntries) entry.bodyXml = withLinkTexts(withoutCommentMarkers(entry.bodyXml, unwritten), state, noteHrefs);
+  let finalDocumentXml = withLinkTexts(withoutCommentMarkers(documentXmlWithRefs, unwritten), state, hrefs);
   if (actualFixedCount < state.rIdOffset) {
     const shift = state.rIdOffset - actualFixedCount;
     // Each generated hyperlink or picture tag carries one relationship.

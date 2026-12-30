@@ -550,15 +550,22 @@ function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNo
 // has it, "%1 Kopie 1" or "Copia de %1 1", with each space a _, and cut where
 // it's longer than 40 characters
 const COPY = /^([^_].*_)?(_Md(?:Note\d+|LinkText(?:Place)?\d+|(?:Added|Deleted)_[a-z\d]+_\d+|[A-Za-z]+\d*_\d+))(?:_(.*))?$/;
+/** The mark's own name in such a name, and what's before and after it. One
+ *  with words before it and no number after it is cut, maybe in its own. */
+function partsOfCopy(name: string): { before: string; mark: string; after?: string } | undefined {
+  const [, before = '', mark, after] = COPY.exec(name) ?? [];
+  return mark === undefined || before && after === undefined ? undefined : { before, mark, after };
+}
 /** The name of a mark of ours as export wrote it, which LibreOffice adds
  *  _Copy_1 to in every note but the first, and in a copy someone pastes */
-export const asExported = (name: string): string => COPY.exec(name)?.[2] ?? name;
-/** How many times it added that, by the words before the name, or else by the
- *  numbers after it, and once more where the last of those is cut */
+export const asExported = (name: string): string => partsOfCopy(name)?.mark ?? name;
+/** How many times it added that, by the words around the name, as people whose
+ *  LibreOffice is in different languages can save one file, and once more
+ *  where it's cut before the last */
 export function copiesOf(name: string): number {
-  const [, before, , after] = COPY.exec(name) ?? [];
-  if (before) return before.split('_').filter((word, _k, [first]) => word === first).length;
-  return after === undefined ? 0 : (after.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0) + (/(?:^|_)\d+$/.test(after) ? 0 : 1);
+  const { before = '', after } = partsOfCopy(name) ?? {};
+  const words = (text: string) => text.split('_').filter(word => word !== '' && word !== 'de' && !/^\d+$/.test(word)).length;
+  return after === undefined ? 0 : words(before) + words(after) + (!before && /(?:^|_)$/.test(after) ? 1 : 0);
 }
 
 // How it writes an accent export writes otherwise
