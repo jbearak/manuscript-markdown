@@ -3331,7 +3331,7 @@ async function withoutLibreOffice(zip: JSZip, path: string, nodes: XmlNode[]): P
   const body = path === 'word/document.xml' ? '' : await readZipText(zip, 'word/document.xml') ?? '';
   const bookmarks = new Set(Array.from(body.matchAll(/<w:bookmarkStart\s[^>]*?w:name="([^"]*)"/g), match => match[1]));
   const equations = new Map<string, XmlNode>();
-  const comments = new Map(Array.from((await readZipText(zip, 'word/comments.xml') ?? '').matchAll(/<w:comment\s([^>]*)>(.*?)<\/w:comment>/gs), ([, attributes, text]) => [/w:id="([^"]*)"/.exec(attributes)?.[1] ?? '', attributes.replace(/\s*w:id="[^"]*"/, '') + text.replace(/<w:p\s[^>]*>/g, '')]));
+  const comments = new Map(Array.from((await readZipText(zip, 'word/comments.xml') ?? '').matchAll(/<w:comment\s([^>]*)>(.*?)<\/w:comment>/gs), ([, attributes, text]) => [/w:id="([^"]*)"/.exec(attributes)?.[1] ?? '', attributes.replace(/\s*w:id="[^"]*"/, '') + text.replace(/<w:p(?:\s[^>]*)?>/g, '')]));
   return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, comments, mark => {
     const written = writtenOfMark(mark, layout);
     if (written === undefined || written.startsWith(AS_WRITTEN)) return undefined;
@@ -5848,39 +5848,51 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   // Those with the mark of each, as a copy someone pasted in LibreOffice has
   // it too, and how many suffixes it has there: one more than the original's,
   // and as LibreOffice opens a file, it adds one in every note but the first
-  const marked = new Map<string, { note: string; suffixes: number; isFirst: boolean }[]>();
+  const marked = new Map<string, { note: string; name: string; suffixes: number; isFirst: boolean }[]>();
+  let hasNotes = false;
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
     let note = '', first = '';
-    for (const [, kind, attributes, name] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)/g)) {
+    for (const [, kind, attributes, name = ''] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)/g)) {
       if (kind) {
         note = kind + ':' + xmlNumberId(/(?:^|\s)(?:\w+:)?id\s*=\s*["']([^"']*)/.exec(attributes)?.[1] ?? '');
         // The line above the notes is one of its own
         if (/(?:^|\s)(?:\w+:)?type\s*=\s*["'](?!normal)/.test(attributes)) note = '';
         else unmarked.add(note);
+        hasNotes ||= !!note;
         first ||= note;
       } else if (note) {
         const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0;
         if (id === undefined) byBookmark.set(name, note);
         else {
           if (!marked.has(id)) marked.set(id, []);
-          marked.get(id)!.push({ note, suffixes, isFirst: note === first && suffixes > (id === '1' ? 0 : 1) });
+          unmarked.delete(note);
+          marked.get(id)!.push({ note, name, suffixes, isFirst: note === first && suffixes > (id === '1' ? 0 : 1) });
         }
       }
     }
   }
-  const hasNotes = unmarked.size > 0, isCopied = [...marked.values()].some(notes => notes.length > 1);
-  for (const { note } of [...marked.values()].flat()) unmarked.delete(note);
+  // Four in a row with one name are one, which it writes so after a link to a
+  // place that someone deleted (see withoutRepeats)
+  const numberOf = ({ note }: { note: string }) => Number(note.slice(note.indexOf(':') + 1));
+  for (const notes of marked.values()) for (let k = 0; k + 3 < notes.length; k++) {
+    if (notes.slice(k, k + 4).every((other, n) => other.name === notes[k].name && numberOf(other) === numberOf(notes[k]) + n)) notes.splice(k + 1, 3);
+  }
+  const isCopied = [...marked.values()].some(notes => notes.length > 1);
   const stored = isCopied || unmarked.size > 0 ? await extractChunkedCustomProp(zip, LAYOUT_PROPERTY) : null, layout = stored ? readDocumentLayout(stored) : undefined;
   // The marks before notes' references, by the note's ID, and those notes, in
   // turn, in each stretch of a paragraph with nothing else in it
   const stretches: Array<Array<{ id: string } | string>> = [];
+  // Whether the file still has some of export's marks
+  let isMarkedAtAll = false;
   // And where the paper's own mark of each is, which a copy's has a suffix over
   const own = new Map<string, [stretch: Array<{ id: string } | string>, at: number]>();
   if (layout) {
     const ids = new Map([...await extractFootnoteIdMapping(zip) ?? []].map(([id, label]) => [label, id]));
     for (const path of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
       stretches.push([]);
-      for (const [, name, kind, note] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(?:bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["'](_MdWritten[^"']*)|(?:p|t|delText|drawing|oMath)[\s>]|(footnote|endnote)Reference\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*))/g)) {
+      const text = await readZipText(zip, path) ?? '';
+      isMarkedAtAll ||= /\sw:name\s*=\s*["']_Md/.test(text);
+      for (const [, name, kind, note] of text.matchAll(/<(?:\w+:)?(?:bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["'](_MdWritten[^"']*)|(?:p|drawing|oMath)[\s>]|(?:t|delText)(?:\s[^>]*)?>(?!<)|(footnote|endnote)Reference\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*))/g)) {
         const stretch = stretches[stretches.length - 1];
         if (kind) stretch.push(kind + ':' + xmlNumberId(note));
         else if (name) {
@@ -5903,6 +5915,12 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     const after = likely.length === 1 ? [] : likely.filter(({ note }) => stretch.includes(note, at));
     byId.set(id, (after.length > 0 ? after.reduce((best, next) => next.suffixes <= best.suffixes ? next : best) : likely[likely.length - 1]).note);
   }
+  // One with none has the bookmark a cross-reference goes to, before any mark
+  // that's before it, as someone can put another note between the two
+  if (layout) for (const [name, note] of await extractFootnoteCrossRefMapping(zip) ?? []) {
+    const id = note.slice(note.indexOf(':') + 1), now = byBookmark.get(name);
+    if (!byId.has(id) && now !== undefined && unmarked.delete(now)) byId.set(id, now);
+  }
   for (const stretch of stretches) {
     let before: string[] = [];
     for (const part of stretch) {
@@ -5917,7 +5935,7 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     }
   }
   // With none of its marks left, another program may have dropped them all
-  return { byId, byBookmark, isMarked: byId.size > 0 || !hasNotes || !!layout?.own && own.size > 0 };
+  return { byId, byBookmark, isMarked: byId.size > 0 || !hasNotes || !!layout?.own && isMarkedAtAll };
 }
 
 // What the ID of a note export wrote has before it where the note was deleted

@@ -149,7 +149,7 @@ import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRe
 import { showsInEmphasis } from './nested-emphasis';
 import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isBlockLayout, isEmptyTarget, noteBlockLayouts, noteMarkName, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
-import { keepsAddress, lineEndMarkName, linkTextName, trackedMarkName } from './libreoffice';
+import { keepsAddress, lineEndMarkName, linkTextName, savedAddress, trackedMarkName } from './libreoffice';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
 export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
@@ -2979,12 +2979,13 @@ const isLinkRewritten = (run: MdRun): boolean => run.href !== undefined
 
 /** The mark before that link, but not before a reference to a definition the
  *  layouts don't hold, which import has nowhere to write. One after a link
- *  with a mark, to the same address, has its own too: were that one deleted,
- *  its mark, left behind, would be this one's. */
+ *  with a mark, to the same address, or one LibreOffice writes the same, has
+ *  its own too: were that one deleted, its mark, left behind, would be this
+ *  one's. */
 function linkMark(run: MdRun, state: DocxGenState): string {
   if (!state.layouts || run.linkTail === undefined || run.linkDefinition !== undefined && !state.layouts.definitions.has(run.linkDefinition)) return '';
-  const isMarked = isLinkRewritten(run) || state.layouts.marked.has('(' + run.href);
-  if (isMarked) state.layouts.marked.add('(' + run.href);
+  const address = '(' + savedAddress(run.href ?? '', undefined), isMarked = isLinkRewritten(run) || state.layouts.marked.has(address);
+  if (isMarked) state.layouts.marked.add(address);
   return isMarked ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
 }
 

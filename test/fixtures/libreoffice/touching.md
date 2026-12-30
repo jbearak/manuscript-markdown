@@ -23,4 +23,20 @@ Theta {==[thirteen](g.md#p)==}{>>@Ann (2026-01-05 10:04) | E?<<}
 
 Iota follows, [fourteen](g.md) on its own.
 
+Kappa [$a + b$ fifteen](g.md#p) end.
+
+Lambda [![A chart](chart.png){width=1in} sixteen](g.md#p) end.
+
+Mu [seventeen](g.md#p)[^m] end.
+
+Nu [eighteen $a + b$](g.md#p) end.
+
+Xi {==$a + b$==}{>>@Ann (2026-01-05 10:05) | F?<<}<ann@e.org> end.
+
+Omicron {--[nineteen](g.md)--}{@Ann (2026-01-05 10:06)}[twenty](g.md#p)[![A chart](chart.png){width=1in}](g.md) end.
+
+Pi [$a + b$](g.md#p)$a + b$ or [$a + b$](g.md#p) is $a + b$ end.
+
 [^n]: A note.
+
+[^m]: Another note.
