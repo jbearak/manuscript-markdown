@@ -739,6 +739,16 @@ describe('comments without the IDs export gave their paragraphs', () => {
     expect(alike.map(k => found.get(k))).toEqual(alike.map(id));
   });
 
+  test('keep their IDs and places where someone edits one of two alike in LibreOffice', async () => {
+    const markdown = 'A {#1}one{/1}.\n\n{#1>>Source?<<}\n\nB {=={++two++}==}{>>Source?<<}.\n';
+    for (const edited of [0, 1]) {
+      const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx), edit = (text: string, k = 0) => text.replace(/Source\?/g, own => k++ === edited ? 'Cite it.' : own);
+      zip.file('docProps/app.xml', '<Properties><Application>LibreOffice/26.8</Application></Properties>');
+      zip.file('word/comments.xml', edit((await zip.file('word/comments.xml')!.async('string')).replace(/ w14:paraId="[^"]*"/g, '')));
+      expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(edit(markdown));
+    }
+  });
+
   test('keep how each is written where someone deletes another of the same person and minute', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('A {++{==one==}{>>First.<<}++}.\n\nB {=={++two++}==}{>>Second.<<}.\n')).docx);
     for (const [path, first] of [['word/comments.xml', /<w:comment .*?<\/w:comment>/s], ['word/document.xml', /<w:commentRangeStart w:id="0"\/>|<w:commentRangeEnd w:id="0"\/>|<w:r>(?:(?!<\/w:r>).)*<w:commentReference w:id="0"\/><\/w:r>/gs]] as const) {

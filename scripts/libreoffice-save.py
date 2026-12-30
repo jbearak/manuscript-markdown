@@ -53,6 +53,7 @@ def main(folder):
     pipe, failed = f"manuscript{os.getpid()}", []
     with tempfile.TemporaryDirectory() as profile:
         office = subprocess.Popen(["soffice", f"-env:UserInstallation={uno.systemPathToFileUrl(profile)}", "--headless", "--norestore", f"--accept=pipe,name={pipe};urp;"])
+        desktop = None
         try:
             desktop = connect(pipe)
             for name in names:
@@ -65,10 +66,12 @@ def main(folder):
                     os.replace(path, path + ".failed")
                     if os.path.exists(saving):
                         os.remove(saving)
-            desktop.terminate()
-        except Exception:
-            office.terminate()
         finally:
+            # Which is gone already where it crashed, and None where it never started
+            try:
+                desktop.terminate()
+            except Exception:
+                office.terminate()
             try:
                 office.wait(30)
             except subprocess.TimeoutExpired:

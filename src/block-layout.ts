@@ -283,6 +283,9 @@ export function commentPrint({ author, date, text }: CommentText): string {
   return shortHash(author + '\n' + (Number.isNaN(at) ? '' : Math.floor(at / 60_000))) + shortHash(text.replace(/[^\p{L}\p{N}]+/gu, ''));
 }
 
+/** The part of that for who wrote it and when */
+const who = (print: string): string => print.slice(0, 5);
+
 /** The ID each comment import has read had for its paragraph as exported,
  *  by its number now: by that ID, where the program that saved the file
  *  `keepsIds`, as Word does, then by what else tells it apart, and last by
@@ -292,28 +295,44 @@ export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & {
   // In the paper's order, which an object isn't in, as its number-like keys come first
   const ids = new Map<Id, string>(), left = new Set(Object.keys(prints).sort());
   let read = [...comments].map(([id, comment]) => ({ id, paraId: comment.paraId ?? '', print: commentPrint(comment) }));
+  const groupsOf = <Item>(items: Iterable<Item>, keyOf: (item: Item) => string): Map<string, Item[]> => {
+    const groups = new Map<string, Item[]>();
+    for (const item of items) {
+      const group = groups.get(keyOf(item));
+      if (group) group.push(item);
+      else groups.set(keyOf(item), [item]);
+    }
+    return groups;
+  };
+  const give = (id: Id, paraId: string) => {
+    ids.set(id, paraId);
+    left.delete(paraId);
+  };
   /** Gives each comment the first left with its key, or the only one, where it's the only comment */
   const match = (keyOf: (paraId: string, print: string) => string, only = false) => {
-    const paraIds = new Map<string, string[]>(), uses = new Map<string, number>();
-    for (const paraId of left) {
-      const key = keyOf(paraId, prints[paraId]), alike = paraIds.get(key);
-      if (alike) alike.push(paraId);
-      else paraIds.set(key, [paraId]);
-    }
+    const paraIds = groupsOf(left, paraId => keyOf(paraId, prints[paraId])), uses = groupsOf(read, ({ paraId, print }) => keyOf(paraId, print));
     for (const alike of paraIds.values()) alike.reverse();
-    for (const { paraId, print } of read) uses.set(keyOf(paraId, print), (uses.get(keyOf(paraId, print)) ?? 0) + 1);
     read = read.filter(({ id, paraId, print }) => {
       const key = keyOf(paraId, print), alike = paraIds.get(key);
-      if (!alike?.length || only && (alike.length > 1 || uses.get(key)! > 1)) return true;
-      const own = alike.pop()!;
-      ids.set(id, own);
-      left.delete(own);
+      if (!alike?.length || only && (alike.length > 1 || uses.get(key)!.length > 1)) return true;
+      give(id, alike.pop()!);
       return false;
     });
   };
   if (keepsIds) match(paraId => paraId);
+  // As many by one person in one minute as in the paper are each the one in
+  // its place, unless more have their text in others, as once someone moves
+  // them. So where one of two alike is edited, the other is still itself.
+  const now = groupsOf(read, ({ print }) => who(print));
+  for (const [key, paraIds] of groupsOf(left, paraId => who(prints[paraId]))) {
+    const group = now.get(key), texts = groupsOf(paraIds, paraId => prints[paraId]);
+    if (group?.length !== paraIds.length) continue;
+    const inPlace = group.filter(({ print }, k) => print === prints[paraIds[k]]).length, anywhere = group.filter(({ print }) => texts.get(print)?.pop() !== undefined).length;
+    if (inPlace === anywhere) group.forEach(({ id }, k) => give(id, paraIds[k]));
+  }
+  read = read.filter(({ id }) => !ids.has(id));
   match((_paraId, print) => print);
-  match((_paraId, print) => print.slice(0, 5), true);
+  match((_paraId, print) => who(print), true);
   return ids;
 }
 
@@ -368,7 +387,6 @@ export function commentLayouts(comments: ReadonlyArray<CommentText & { id: numbe
   }
   // With those of the same person and minute, one of which import would take for
   // it, were it deleted
-  const who = (print: string) => print.slice(0, 5);
   const printed = comments.map(comment => [comment.paraId, commentPrint(comment)]), noted = new Set(printed.flatMap(([paraId, print]) => of[paraId] || consecutive.has(paraId) ? [who(print)] : []));
   for (const [paraId, print] of printed) if (noted.has(who(print))) prints[paraId] = print;
   return Object.keys(prints).length > 0 ? { gaps: usual ? [] : gaps, of, prints } : undefined;
