@@ -2979,12 +2979,12 @@ const isLinkRewritten = (run: MdRun): boolean => run.href !== undefined
 
 /** The mark before that link, but not before a reference to a definition the
  *  layouts don't hold, which import has nowhere to write. One after a link
- *  with a mark, to the same address, or one LibreOffice writes the same, has
- *  its own too: were that one deleted, its mark, left behind, would be this
- *  one's. */
+ *  with a mark, to a file or page of the same name, has its own too, as
+ *  LibreOffice can write the two addresses the same: were that one deleted,
+ *  its mark, left behind, would be this one's. */
 function linkMark(run: MdRun, state: DocxGenState): string {
   if (!state.layouts || run.linkTail === undefined || run.linkDefinition !== undefined && !state.layouts.definitions.has(run.linkDefinition)) return '';
-  const address = '(' + savedAddress(run.href ?? '', undefined), isMarked = isLinkRewritten(run) || state.layouts.marked.has(address);
+  const address = '(' + savedAddress(run.href ?? '', undefined).replace(/^.*\/(?=.)/s, ''), isMarked = isLinkRewritten(run) || state.layouts.marked.has(address);
   if (isMarked) state.layouts.marked.add(address);
   return isMarked ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
 }

@@ -35,7 +35,12 @@ Xi {==$a + b$==}{>>@Ann (2026-01-05 10:05) | F?<<}<ann@e.org> end.
 
 Omicron {--[nineteen](g.md)--}{@Ann (2026-01-05 10:06)}[twenty](g.md#p)[![A chart](chart.png){width=1in}](g.md) end.
 
-Pi [$a + b$](g.md#p)$a + b$ or [$a + b$](g.md#p) is $a + b$ end.
+Pi [$a + b$](g.md#p)[$a + b$](g.md#q)$a + b$ or [$a + b$](g.md#p) is $a + b$ end.
+
+| Rho | Rates |
+|---|---|
+| [$a + b$](g.md#p) | $a + b$ |
+| [$a + b$](g.md#p)$a + b$ | Low |
 
 [^n]: A note.
 

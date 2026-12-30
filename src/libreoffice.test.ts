@@ -54,6 +54,21 @@ describe('a paper LibreOffice saved', () => {
     expect((await convertDocx(read('touching-edited-again.docx'))).markdown).toBe(edited.replace('twelve', 'twelve more'));
   });
 
+  test.each([
+    // Someone's comment on an equation that's the same as the one before it
+    ['Pi [$a + b$](g.md#p)[$a + b$](g.md#q){==$a + b$==}{>>@Bo | New.<<} or [$a + b$](g.md#p) is $a + b$ end.', (xml: string) => xml.replace(/(>Pi .*?"end"\/>.*?"end"\/>.*?<w:bookmarkStart [^>]*"_MdWritten.*?<w:bookmarkEnd [^>]*\/>)(?!<w:bookmark)(.*?<\/m:oMath>.*?<\/m:oMath>)/s, '$1<w:commentRangeStart w:id="99"/>$2<w:commentRangeEnd w:id="99"/><w:r><w:commentReference w:id="99"/></w:r>')],
+    // The equations of an earlier version's export, which have no marks
+    ['Pi [$a+b$](g.md#p)[$a+b$](g.md#q)$a+b$ or [$a+b$](g.md#p) is $a+b$ end.', (xml: string) => xml.replace(/>Pi .*?<\/w:p>/s, paragraph => paragraph.replace(/<w:bookmarkStart [^>]*"_MdWritten[^>]*>/g, ''))],
+    // A line end in the text after a deleted link
+    ['Iota follows,  on its\\\nown.', (xml: string) => xml.replace(' on its own.</w:t>', ' on its</w:t><w:br/><w:t>own.</w:t>')],
+  ])('comes back with an edit of its text in Word too: %s', async (paragraph, edit) => {
+    const zip = await JSZip.loadAsync(read('touching-edited.docx')), xml = await zip.file('word/document.xml')!.async('string'), edited = edit(xml), comments = await zip.file('word/comments.xml')!.async('string');
+    expect(edited).not.toBe(xml);
+    zip.file('word/document.xml', edited);
+    zip.file('word/comments.xml', comments.replace('</w:comments>', '<w:comment w:id="99" w:author="Bo"><w:p><w:r><w:t>New.</w:t></w:r></w:p></w:comment></w:comments>'));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown.split('\n\n')).toContain(paragraph);
+  });
+
   test('says which program saved it', () => {
     expect(isLibreOffice('<Properties><Application>LibreOffice/26.8.3.1$Linux_AARCH64 LibreOffice_project/680$Build-1</Application></Properties>')).toBe(true);
     expect(isLibreOffice('<Properties><Application>Microsoft Office Word</Application></Properties>')).toBe(false);
@@ -268,12 +283,12 @@ test('a link someone takes off its text leaves its title to no other link to the
     expect(await throughLibreOffice('See [the report](r.pdf "Draft"), [more](a.pdf) and [the results](r.pdf).\n', unlinked(2), application)).toBe('See the report, more and [the results](r.pdf).\n');
   }
   // Nor to one LibreOffice writes the same
-  for (const [first, second, saved] of [['https://e.org', 'https://e.org/', 'https://e.org/'], ['./g.md', 'g.md', 'g.md'], ['#a%20b', '#a_b', '#a_b']]) {
+  for (const [first, second, saved] of [['https://e.org', 'https://e.org/', 'https://e.org/'], ['./g.md', 'g.md', 'g.md'], ['#a%20b', '#a_b', '#a_b'], ['/w/data/x.csv', '../data/x.csv', '../data/x.csv']]) {
     const zip = await JSZip.loadAsync((await convertMdToDocx('See [the report](' + first + ' "Draft") and [the results](' + second + ').\n')).docx), links = 'word/_rels/document.xml.rels';
     zip.file('docProps/app.xml', '<Properties><Application>LibreOffice/26.8</Application></Properties>');
     zip.file(links, (await zip.file(links)!.async('string')).replaceAll('Target="' + first + '"', 'Target="' + saved + '"'));
     zip.file('word/document.xml', withLinksStyled(unlinked(1)(await zip.file('word/document.xml')!.async('string'))));
-    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('See the report and [the results](' + second + ').\n');
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }), undefined, { folder: '/w/paper' })).markdown).toBe('See the report and [the results](' + second + ').\n');
   }
   // Nor in a file of an export that gave the second no mark of its own
   const zip = await JSZip.loadAsync((await convertMdToDocx('See [the report](r.pdf "Draft") and [the results](r.pdf).\n')).docx), xml = unlinked(1)(await zip.file('word/document.xml')!.async('string')), properties = await zip.file('docProps/custom.xml')!.async('string');
@@ -433,11 +448,11 @@ test('a comment that ends right before a link someone deleted ends there', async
 // Whose comment LibreOffice then writes three more times, each a new one, in one run of the same paragraph or the next
 test('a comment on a link someone deleted is there once', async () => {
   const character = (type: string) => '<w:r><w:fldChar w:fldCharType="' + type + '"/></w:r>', reference = (id: number) => '<w:commentReference w:id="' + id + '"/>';
-  const saved = async (markdown: string, change: (xml: string) => string) => {
+  const saved = async (markdown: string, change: (xml: string) => string, other = '') => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
     zip.file('docProps/app.xml', '<Properties><Application>LibreOffice/26.8</Application></Properties>');
     const comments = await zip.file('word/comments.xml')!.async('string'), copy = /<w:comment .*?<\/w:comment>/s.exec(comments)![0].replace(/<w:p [^>]*>/, '<w:p>');
-    zip.file('word/comments.xml', comments.replace('</w:comments>', () => [7, 8, 9, 10, 11, 12].map(id => copy.replace(/w:id="\d+"/, 'w:id="' + id + '"')).join('') + '</w:comments>'));
+    zip.file('word/comments.xml', comments.replace('</w:comments>', () => [7, 8, 9, 10, 11, 12].map(id => copy.replace(/w:id="\d+"/, 'w:id="' + id + '"')).join('') + other + '</w:comments>'));
     const xml = await zip.file('word/document.xml')!.async('string'), edited = change(xml);
     expect(edited).not.toBe(xml);
     zip.file('word/document.xml', edited);
@@ -451,6 +466,10 @@ test('a comment on a link someone deleted is there once', async () => {
   expect(await saved(paper('[l](g.md#p)') + ' end.\n', xml => xml.replace(link, emptied('')).replace(/<w:t[^>]*> end\.<\/w:t>/, match => match + copies))).toBe(alone + ' end.\n');
   // And three more once it saves that
   expect(await saved(paper('[l](g.md#p)') + ' end.\n', xml => xml.replace(link, emptied('')).replace(/(<w:t[^>]*> end\.<\/w:t>)(<\/w:r>)/, (_, text: string, end: string) => text + copies + end + [10, 11, 12].map(id => '<w:r>' + reference(id) + '</w:r>').join('')))).toBe(alone + ' end.\n');
+  // But not one of the paper's that says the same, nor another's right after them
+  expect(await saved(paper('[l](g.md#p)') + ' end.{>>@Ann (2026-01-05 10:00) | Why?<<}\n', xml => xml.replace(link, emptied('')).replace(/<w:t[^>]*> end\.<\/w:t>/, match => match + copies))).toBe(alone + ' end.{>>@Ann (2026-01-05 10:00) | Why?<<}\n');
+  expect(await saved(paper('[l](g.md#p)') + ' end.\n', xml => xml.replace(link, emptied('')).replace(/(<w:t[^>]*> end\.<\/w:t>)(<\/w:r>)/, (_, text: string, end: string) => text + copies + end + '<w:r>' + reference(20) + '</w:r>'),
+    '<w:comment w:id="20" w:author="Bo"><w:p><w:r><w:t>Keep this.</w:t></w:r></w:p></w:comment>')).toBe(alone + ' end.{>>@Bo | Keep this.<<}\n');
 });
 
 test('a link right after one someone deleted keeps its own address', async () => {
