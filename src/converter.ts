@@ -5851,12 +5851,9 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   // and as LibreOffice opens a file, it adds one in every note but the first
   const marked = new Map<string, { note: string; name: string; suffixes: number; isFirst: boolean; isAtStart: boolean }[]>();
   let hasNotes = false;
-  // What says that each is a note, and how much: the bookmark a cross-reference
-  // goes to, around its number, the most, then the mark its text starts with,
-  // the one right before its reference, and one further on in its text, as
-  // where someone moved another's text there. Any two are more than one.
-  // LibreOffice puts that bookmark in the text, where it's as the mark there.
-  const AT_START = 2.5, BEFORE_REFERENCE = 2, FURTHER = 1, weights = new Map<string, number>();
+  // Those with another bookmark: around the note's number, as export writes the
+  // one a cross-reference goes to, or in its text, where LibreOffice puts it
+  const bookmarked = new Map<string, { note: string; isAtNumber: boolean; isAtStart: boolean }>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
     let note = '', first = '', isAtStart = true, isNumbered = false;
     for (const [, kind, attributes, name, number] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)|<(?:\w+:)?(footnoteRef|endnoteRef)\b|<(?:\w+:)?(?:(?:t|delText)(?:\s[^>]*)?>\s*[^\s<]|(?:drawing|oMath)[\s>])/g)) {
@@ -5874,7 +5871,7 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
         const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0;
         if (id === undefined) {
           byBookmark.set(name, note);
-          weights.set(name, !isNumbered ? 100 : isAtStart ? AT_START : FURTHER);
+          bookmarked.set(name, { note, isAtNumber: !isNumbered, isAtStart });
         } else {
           if (!marked.has(id)) marked.set(id, []);
           unmarked.delete(note);
@@ -5917,18 +5914,30 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
       }
     }
   }
-  const claims = new Map<string, { id: string; note: string; weight: number }>();
-  const claim = (id: string, note: string, weight: number) => {
-    const key = id + ' ' + note, said = claims.get(key);
-    if (said) said.weight += weight;
-    else claims.set(key, { id, note, weight });
+  // Which each is by the mark in its text, or that bookmark there, and by the
+  // mark right before its reference
+  const byText = new Map<string, { note: string; isAtStart: boolean; isCopy: boolean }>(), byReference = new Map<string, string>(), before = new Map<string, string>();
+  const taken = new Set<string>(), take = (id: string, note: string) => {
+    if (byId.has(id) || taken.has(note)) return;
+    byId.set(id, note);
+    taken.add(note);
   };
-  if (layout) for (const [name, note] of await extractFootnoteCrossRefMapping(zip) ?? []) {
-    const id = note.slice(note.indexOf(':') + 1), now = byBookmark.get(name), weight = weights.get(name) ?? 0;
-    if (now !== undefined && (weight > AT_START || !marked.has(id))) claim(id, now, weight);
+  // The bookmark at a note's number stays with it, whatever someone does to its
+  // text, so with none, someone deleted it, but not where LibreOffice moved it
+  // to the text, or a program dropped all of the notes'
+  const deleted = new Set<string>(), staysAtNumber = marked.size + bookmarked.size > 0 && !await isSavedByLibreOffice(zip);
+  if (layout) for (const [name, exported] of await extractFootnoteCrossRefMapping(zip) ?? []) {
+    const id = exported.slice(exported.indexOf(':') + 1), now = bookmarked.get(name);
+    if (now?.isAtNumber) take(id, now.note);
+    else if (now) byText.set(id, { ...now, isCopy: false });
+    else if (staysAtNumber) deleted.add(id);
   }
-  // The notes that start with a mark whose original is another's
-  const copies = new Set<string>(), inText = new Map<string, string>();
+  // As many suffixes as most have, or the fewer of two
+  const counts = new Map<number, number>();
+  for (const { suffixes, isFirst } of [...marked.values()].flat()) if (!isFirst) counts.set(suffixes, (counts.get(suffixes) ?? 0) + 1);
+  const [usual] = [...counts].reduce((most, next) => next[1] > most[1] || next[1] === most[1] && next[0] < most[0] ? next : most, [Infinity, 0]);
+  const copies = new Set<string>(), several = new Set<string>(), once = new Set<string>();
+  for (const { note } of [...marked.values()].flat()) (once.has(note) ? several : once).add(note);
   for (const [id, notes] of marked) {
     // The original of those has the fewest suffixes, but a copy that's the
     // first note has one fewer for each time the file was opened since. Where
@@ -5938,36 +5947,51 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     const likely = notes.filter(({ isFirst, suffixes }) => isFirst || suffixes === fewest), [stretch, at] = own.get(id) ?? [[], 0];
     const after = likely.length === 1 ? [] : likely.filter(({ note }) => stretch.includes(note, at));
     const original = after.length > 0 ? after.reduce((best, next) => next.suffixes <= best.suffixes ? next : best) : likely[likely.length - 1];
-    claim(id, original.note, original.isAtStart ? AT_START : FURTHER);
-    inText.set(id, original.note);
+    byText.set(id, { note: original.note, isAtStart: original.isAtStart, isCopy: original.suffixes > usual });
     for (const { note, isAtStart } of notes) if (isAtStart && note !== original.note) copies.add(note);
   }
   for (const stretch of stretches) stretch.forEach((note, k) => {
-    const before = stretch[k - 1];
-    if (typeof note === 'string' && typeof before === 'object' && !before.isCopy && (!copies.has(note) || claims.has(before.id + ' ' + note))) claim(before.id, note, BEFORE_REFERENCE);
+    const mark = stretch[k - 1];
+    if (typeof note !== 'string' || typeof mark !== 'object' || mark.isCopy || deleted.has(mark.id) || copies.has(note) && byText.get(mark.id)?.note !== note) return;
+    byReference.set(mark.id, note);
+    before.set(note, mark.id);
   });
-  const taken = new Set<string>(), take = (id: string, note: string) => {
-    byId.set(id, note);
-    taken.add(note);
-  };
-  for (const { id, note } of [...claims.values()].sort((one, other) => other.weight - one.weight)) if (!byId.has(id) && !taken.has(note)) take(id, note);
+  // Where both say so, someone moved neither
+  for (const [id, note] of byReference) if (byText.get(id)?.note === note) take(id, note);
+  for (const [id, { note, isAtStart, isCopy }] of byText) {
+    if (deleted.has(id)) continue;
+    // The mark a text starts with goes with its reference, but not where the
+    // ones before both references say that someone moved text from one note to
+    // the other, or it's now in a note with another's, or it's a copy's, and
+    // someone typed over the original
+    const there = byReference.get(id), isFree = there !== undefined && !byId.has(id) && !taken.has(there);
+    const other = before.get(note), others = other === undefined ? undefined : byText.get(other);
+    if (isFree && !taken.has(note) && other !== undefined && !byId.has(other) && (!others?.isAtStart || before.has(others.note))) {
+      take(id, there);
+      take(other, note);
+    } else if (isFree && (several.has(note) || isCopy && unmarked.has(there))) take(id, there);
+    else if (isAtStart) take(id, note);
+  }
+  for (const [id, note] of byReference) take(id, note);
+  // One further on in a text is of another note's that someone moved there
+  for (const [id, { note }] of byText) if (!deleted.has(id)) take(id, note);
   for (const stretch of stretches) {
-    let before: string[] = [];
+    let earlier: string[] = [];
     for (const part of stretch) {
-      if (typeof part === 'object') before.push(part.id);
+      if (typeof part === 'object') earlier.push(part.id);
       else if (unmarked.has(part) && !taken.has(part)) {
         // The last, as one before that is a deleted note's, past any other
         // note's reference, which someone put between them
-        const id = before.reverse().find(id => !byId.has(id));
+        const id = earlier.reverse().find(id => !byId.has(id) && !deleted.has(id));
         if (id !== undefined) take(id, part);
-        before = [];
+        earlier = [];
       }
     }
   }
   // Cross-references to one that's gone go where someone moved its text
-  for (const [id, note] of inText) if (!byId.has(id)) byId.set(id, note);
+  for (const [id, { note }] of byText) if (!byId.has(id)) byId.set(id, note);
   // With none of its marks left, another program may have dropped them all
-  return { byId, byBookmark, isMarked: byId.size > 0 || !hasNotes || !!layout?.own && isMarkedAtAll };
+  return { byId, byBookmark, isMarked: !hasNotes || isMarkedAtAll && (byId.size > 0 || !!layout?.own) };
 }
 
 // What the ID of a note export wrote has before it where the note was deleted

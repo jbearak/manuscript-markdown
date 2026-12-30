@@ -356,6 +356,8 @@ describe('a note and what refers to it again', () => {
     // With the bookmark that was around its number, which LibreOffice puts in the text
     const bookmark = '<w:bookmarkStart w:id="98" w:name="_Ref100000002"/><w:bookmarkEnd w:id="98"/>';
     expect(await saved([note(2, '_MdNote1', 'Note a.').replace('</w:p>', bookmark + moved + '</w:p>'), note(3, '', 'Rest.')])).toBe(edited('Note a. Note b.'));
+    // Or over the start of the other's
+    expect(await saved([note(2, '', 'Rest.'), note(3, '_MdNote1', 'Note a. More.')])).toBe(PAPER.replace('Note a.', 'Rest.').replace('Note b.', 'Note a. More.'));
     const zip = await JSZip.loadAsync((await convertMdToDocx('A[^a] B[^b] C[^b].\n\n[^a]: One.\n\n[^b]: Two.\n')).docx), xml = await zip.file('word/footnotes.xml')!.async('string');
     const [one, two] = [1, 2].map(id => new RegExp('<w:bookmarkStart [^>]*"_MdNote' + id + '"[^>]*>.*?(?=</w:p>)', 's').exec(xml)![0]);
     zip.file('word/footnotes.xml', xml.replace(one, '\0').replace(two, one).replace('\0', two));
@@ -400,6 +402,21 @@ describe('a note and what refers to it again', () => {
     const swapped = await saved([note(2, '', 'New.'), note(3, '_MdNote2_Copy_1_Copy_1', 'Note b. A changed copy.'), note(4, '_MdNote2_Copy_1_Copy_1', 'Note b.')],
       xml => without(2)(xml).replace(/<w:bookmarkStart [^>]*"_MdWritten[^>]*>/g, '').replace(/(<w:footnoteReference w:id=")3/, '$14').replace('<w:r><w:t>A</w:t></w:r>', reference(2) + '$&' + reference(3)));
     expect(swapped).toBe('[^1]A[^2] b[^b] c[^b] d[^a] end.\n\n[^1]: New.\n\n[^2]: Note b. A changed copy.\n\n[^b]: Note b.\n');
+  });
+
+  test('go to no note someone put in Word where they deleted theirs, but to the one they moved its text to', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('A[^a] B[^b] C[^b] D[^a].\n\n[^a]: One.\n\n[^b]: Two.\n')).docx), xml = await zip.file('word/footnotes.xml')!.async('string');
+    const [moved] = /<w:bookmarkStart [^>]*"_MdNote2"[^>]*>.*?(?=<\/w:p>)/s.exec(xml)!, back = async (notes: string) => {
+      zip.file('word/footnotes.xml', notes.replace(/<w:footnote w:id="2".*?<\/w:footnote>/s, note(2, '', 'New.')));
+      return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    };
+    expect(await back(xml)).toBe('A[^a] B[^1] C[^b] D[^a].\n\n[^1]: New.\n\n[^a]: One.\n');
+    expect(await back(xml.replace(/(?<=One\.<\/w:t><\/w:r>)/, moved))).toBe('A[^a] B[^1] C[^a] D[^a].\n\n[^1]: New.\n\n[^a]: One. Two.\n');
+  });
+
+  test('are the original someone typed over, not the copy they pasted of it before', async () => {
+    const pasted = (xml: string) => xml.replace(/( end\.<\/w:t><\/w:r>)/, '$1' + reference(5));
+    expect(await saved([A, note(3, '', 'New.'), note(4, '_MdNote3_Copy_1', 'Note c.'), note(5, '_MdNote2_Copy_1_Copy_1', 'Note b.')], pasted)).toBe(PAPER.replace(' end.', ' end.[^1]').replace('Note b.', 'New.').replace('[^a]: ', '[^1]: Note b.\n\n[^a]: '));
   });
 
   // As an earlier export wrote them, with only the marks before their references
