@@ -11,7 +11,7 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
-import { asExported, codeLookOf, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
+import { asExported, codeLookOf, copiesOf, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -3321,9 +3321,17 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
 }
 
 const isSavedByLibreOffice = async (zip: JSZip): Promise<boolean> => isLibreOffice(await readZipText(zip, 'docProps/app.xml'));
-/** Whether LibreOffice saved the file, even before another program did, which
- *  keeps the styles LibreOffice adds to every file */
-const wasInLibreOffice = async (zip: JSZip): Promise<boolean> => await isSavedByLibreOffice(zip) || (await readZipText(zip, 'word/styles.xml') ?? '').includes('"Footnote Characters"');
+/** Whether LibreOffice saved the file, even before another program did, by the
+ *  styles of its notes' numbers: LibreOffice gives them one of its own, whose
+ *  name is in its user's language, and Word and export "footnote reference" */
+async function wasInLibreOffice(zip: JSZip, numberStyles: ReadonlySet<string>): Promise<boolean> {
+  if (await isSavedByLibreOffice(zip)) return true;
+  const styles = numberStyles.size > 0 ? await readZipText(zip, 'word/styles.xml') ?? '' : '';
+  for (const [, id, name] of styles.matchAll(/<(?:\w+:)?style\s(?:[^>]*\s)?(?:\w+:)?styleId\s*=\s*["']([^"']*)["'][^>]*>\s*<(?:\w+:)?name\s(?:[^>]*\s)?(?:\w+:)?val\s*=\s*["']([^"']*)/g)) {
+    if (numberStyles.has(id) && !/^(?:foot|end)note reference$/i.test(name)) return true;
+  }
+  return false;
+}
 
 /** The nodes of the part at `path`, which LibreOffice saved, as export wrote
  *  them where no one edited them (see undoLibreOffice) */
@@ -5858,12 +5866,18 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   // one a cross-reference goes to, or in its text, where LibreOffice puts it
   const bookmarked = new Map<string, { note: string; isAtNumber: boolean; isAtStart: boolean }>();
   // Those with a number, which one has unless someone typed over that too
-  const numbered = new Set<string>();
+  const numbered = new Set<string>(), numberStyles = new Set<string>();
+  // The first footnote and endnote
+  const firsts = new Set<string>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
-    let note = '', first = '', isAtStart = true;
-    for (const [, kind, attributes, name, number] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)|<(?:\w+:)?(footnoteRef|endnoteRef)\b|<(?:\w+:)?(?:(?:t|delText)(?:\s[^>]*)?>\s*[^\s<]|(?:drawing|oMath)[\s>])/g)) {
-      if (number) numbered.add(note);
+    let note = '', first = '', isAtStart = true, style = '';
+    for (const [, kind, attributes, name, styleId, number] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)|<(?:\w+:)?rStyle\s(?:[^>]*\s)?(?:\w+:)?val\s*=\s*["']([^"']*)|<(?:\w+:)?(footnoteRef|endnoteRef)\b|<(?:\w+:)?(?:(?:t|delText)(?:\s[^>]*)?>\s*[^\s<]|(?:drawing|oMath)[\s>])/g)) {
+      if (number) {
+        numbered.add(note);
+        if (style) numberStyles.add(style);
+      } else if (styleId) style = styleId;
       else if (kind) {
+        style = '';
         isAtStart = true;
         note = kind + ':' + xmlNumberId(/(?:^|\s)(?:\w+:)?id\s*=\s*["']([^"']*)/.exec(attributes)?.[1] ?? '');
         // The line above the notes is one of its own
@@ -5872,10 +5886,10 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
           unmarked.add(note);
           all.add(note);
         }
-        first ||= note;
+        if (!first && note) firsts.add(first = note);
       } else if (name === undefined) isAtStart = false;
       else if (note) {
-        const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0;
+        const id = noteOfMark(asExported(name)), suffixes = copiesOf(name);
         if (id === undefined) {
           byBookmark.set(name, note);
           bookmarked.set(name, { note, isAtNumber: !numbered.has(note), isAtStart });
@@ -5933,15 +5947,15 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   // text, so with none, someone deleted it, but not where LibreOffice saved the
   // file, even before Word did, or a program dropped all of the notes'
   const crossReferences = layout ? [...await extractFootnoteCrossRefMapping(zip) ?? []].map(([name, exported]) => ({ id: exported.slice(exported.indexOf(':') + 1), now: bookmarked.get(name) })) : [];
-  const deleted = new Set<string>(), staysAtNumber = marked.size + bookmarked.size > 0 && !await wasInLibreOffice(zip);
+  const deleted = new Set<string>(), staysAtNumber = marked.size + bookmarked.size > 0 && !await wasInLibreOffice(zip, numberStyles);
   for (const { id, now } of crossReferences) {
     if (now?.isAtNumber) take(id, now.note);
     else if (now) byText.set(id, { ...now, isCopy: false });
     else if (staysAtNumber) deleted.add(id);
   }
-  // As many suffixes as most have, or the fewer of two
+  // As many suffixes as most have but in a first note, or the fewer of two
   const counts = new Map<number, number>();
-  for (const { suffixes, isFirst } of [...marked.values()].flat()) if (!isFirst) counts.set(suffixes, (counts.get(suffixes) ?? 0) + 1);
+  for (const { note, suffixes } of [...marked.values()].flat()) if (!firsts.has(note)) counts.set(suffixes, (counts.get(suffixes) ?? 0) + 1);
   const [usual] = [...counts].reduce((most, next) => next[1] > most[1] || next[1] === most[1] && next[0] < most[0] ? next : most, [Infinity, 0]);
   const copies = new Set<string>(), several = new Set<string>(), once = new Set<string>();
   for (const { note } of [...marked.values()].flat()) (once.has(note) ? several : once).add(note);
@@ -5957,9 +5971,12 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     byText.set(id, { note: original.note, isAtStart: original.isAtStart, isCopy: original.suffixes > usual });
     for (const { note, isAtStart } of notes) if (isAtStart && note !== original.note) copies.add(note);
   }
-  for (const stretch of stretches) stretch.forEach((note, k) => {
-    const mark = stretch[k - 1];
-    if (typeof note !== 'string' || typeof mark !== 'object' || mark.isCopy || copies.has(note) && byText.get(mark.id)?.note !== note) return;
+  for (const stretch of stretches) stretch.forEach((mark, k) => {
+    if (typeof mark !== 'object' || mark.isCopy) return;
+    // The first after it, or the one that says so, where someone put others first
+    let note = stretch[k + 1];
+    if (typeof note !== 'string') return;
+    for (let n = k + 2, said = byText.get(mark.id)?.note; n < stretch.length && typeof stretch[n] === 'string'; n++) if (stretch[n] === said) note = said;
     // One someone added has a number
     if (deleted.has(mark.id) && numbered.has(note)) return;
     deleted.delete(mark.id);
@@ -5999,7 +6016,7 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     }
   }
   // One with nothing left but no number is the one that's gone, where there's one of each
-  const [lost, ...others] = [...deleted].filter(id => !byId.has(id)), [found, ...more] = [...all].filter(note => !numbered.has(note) && !taken.has(note));
+  const [lost, ...others] = new Set(crossReferences.map(({ id }) => id).filter(id => !byId.has(id))), [found, ...more] = [...all].filter(note => !numbered.has(note) && !taken.has(note));
   if (lost !== undefined && found !== undefined && others.length + more.length === 0) take(lost, found);
   // Cross-references to one that's gone go where someone moved its text
   for (const [id, { note }] of byText) if (!byId.has(id)) byId.set(id, note);

@@ -322,7 +322,15 @@ function withLinksApart(nodes: XmlNode[]): XmlNode[] {
     spliceAll(held, 0, 0, marks);
     pushAll(out, before);
     out.push(nodes[k]);
-    const own = linkTextEnd(held, 0, bookmark, isText) ?? -1, isTyped = (node: XmlNode) => isLinkText(node, style);
+    const isTyped = (node: XmlNode) => isLinkText(node, style);
+    let own = linkTextEnd(held, 0, bookmark, isText) ?? -1;
+    // And its text after the end of a comment in it, which LibreOffice ends the
+    // bookmark before, once it has joined the two
+    if (own !== -1) {
+      const isBeside = (node: XmlNode) => isEmptyRun(node) || isCommentEdge(node) || isBookmark(node) && !attributeOf(node, 'name').startsWith('_MdLinkText');
+      const rest = held.slice(own), text = rest.findIndex(node => !isBeside(node));
+      if (text !== -1 && rest.slice(0, text).some(isCommentEnd) && rest.slice(text).every(node => isTyped(node) || isBeside(node))) own = held.length;
+    }
     const from = k + 1, after = own === -1 ? linkTextEnd(nodes, from, bookmark, isTyped) ?? nodes.length : -1;
     // All it holds is its text where that goes on after it
     let end = own === -1 ? held.length : own;
@@ -538,9 +546,15 @@ function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNo
   return out;
 }
 
+// A copy's name: "%1 Copy 1" of the mark's, or as the language of LibreOffice
+// has it, "%1 Kopie 1" or "Copia %1 1", with each space a _, and cut where it's
+// longer than 40 characters
+const COPY = /^(?:[^_].*_)?(_Md(?:Note\d+|LinkText(?:Place)?\d+|(?:Added|Deleted)_[a-z\d]+_\d+|[A-Za-z]+\d*_\d+))(?:_(.*))?$/;
 /** The name of a mark of ours as export wrote it, which LibreOffice adds
  *  _Copy_1 to in every note but the first, and in a copy someone pastes */
-export const asExported = (name: string): string => name.startsWith('_Md') ? name.replace(/(?:_Copy_\d+)+$/, '') : name;
+export const asExported = (name: string): string => COPY.exec(name)?.[1] ?? name;
+/** How many times it added that */
+export const copiesOf = (name: string): number => COPY.exec(name)?.[2]?.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0;
 
 // How it writes an accent export writes otherwise
 const ACCENTS: Record<string, string> = { '\u0302': '^', 'ˆ': '^', '\u0303': '~', '\u0305': '¯', '\u0307': '˙', '\u0308': '¨', '\u030C': 'ˇ' };

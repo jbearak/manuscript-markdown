@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { commentPrint, exportedCommentIds } from './block-layout';
-import { asExported, isLibreOffice, isSavedAddress, keepsAddress, undoLibreOffice } from './libreoffice';
+import { asExported, copiesOf, isLibreOffice, isSavedAddress, keepsAddress, undoLibreOffice } from './libreoffice';
 import { changedFiles } from '../test/round-trip';
 
 // A paper with each thing LibreOffice writes otherwise, as export wrote it
@@ -68,6 +68,18 @@ describe('a paper LibreOffice saved', () => {
     zip.file('word/document.xml', edited);
     zip.file('word/comments.xml', comments.replace('</w:comments>', '<w:comment w:id="99" w:author="Bo"><w:p><w:r><w:t>New.</w:t></w:r></w:p></w:comment></w:comments>'));
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown.split('\n\n')).toContain(paragraph);
+  });
+
+  // german.docx is german.md's, which LibreOffice in German opened and saved six times
+  test('comes back as it was in another language, however many times it\'s opened and saved', async () => {
+    expect((await convertDocx(read('german.docx'))).markdown).toBe(text('german.md'));
+    // And with a note typed over in it, once Word saves its file
+    const zip = await JSZip.loadAsync(read('german.docx')), notes = await zip.file('word/footnotes.xml')!.async('string'), [first, second] = notes.match(/<w:footnote .*?<\/w:footnote>/gs)!.slice(-2);
+    zip.file('docProps/app.xml', '<Properties><Application>Microsoft Office Word</Application></Properties>');
+    zip.file('word/footnotes.xml', notes.replace(second, '').replace(first, () => first + second.slice(0, second.indexOf('<w:footnoteRef/>')) + '<w:footnoteRef/></w:r><w:r><w:t> New.</w:t></w:r></w:p></w:footnote>'));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('second[^b] go to notes, and third[^b] to');
+    expect(markdown).toContain('[^b]: New.');
   });
 
   test('says which program saved it', () => {
@@ -435,9 +447,33 @@ describe('a note and what refers to it again', () => {
     }
   });
 
+  test('go to the only note, which someone typed over whole in Word, its number too, and moved', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('A[^a] B[^a] C.\n\n[^a]: One.\n')).docx), body = await zip.file('word/document.xml')!.async('string'), [reference] = /<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="1"[^>]*><\/w:r>/s.exec(body)!;
+    zip.file('word/document.xml', body.replace(reference, '').replace('</w:p>', reference + '</w:p>'));
+    zip.file('word/footnotes.xml', (await zip.file('word/footnotes.xml')!.async('string')).replace(/<w:footnote w:id="1".*?<\/w:footnote>/s, '<w:footnote w:id="1"><w:p><w:r><w:t>New.</w:t></w:r></w:p></w:footnote>'));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('A B[^a] C.[^a]\n\n[^a]: New.\n');
+  });
+
   test('are the original someone typed over, not the copy they pasted of it before', async () => {
     const pasted = (xml: string) => xml.replace(/( end\.<\/w:t><\/w:r>)/, '$1' + reference(5));
     expect(await saved([A, note(3, '', 'New.'), note(4, '_MdNote3_Copy_1', 'Note c.'), note(5, '_MdNote2_Copy_1_Copy_1', 'Note b.')], pasted)).toBe(PAPER.replace(' end.', ' end.[^1]').replace('Note b.', 'New.').replace('[^a]: ', '[^1]: Note b.\n\n[^a]: '));
+  });
+
+  test('go to the note someone pasted the start of another over, as LibreOffice copies its mark too', async () => {
+    expect(await saved([note(2, '_MdNote1', 'Note a.'), note(3, '_MdNote1_Copy_1', 'Note a. Rest.')])).toBe(PAPER.replace('Note b.', 'Note a. Rest.'));
+    expect(await saved([note(2, '_MdNote2', 'Note b. Rest.'), note(3, '_MdNote2_Copy_1', 'Note b.')])).toBe(PAPER.replace('Note a.', 'Note b. Rest.'));
+  });
+
+  test('go to the note they went to, not to one someone added right before it, or in its place where they moved it', async () => {
+    const notes = [A, note(3, '', 'New.'), note(4, '_MdNote2_Copy_1', 'Note b.')], reference3 = /<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s;
+    expect(await saved(notes, xml => xml.replace(reference3, reference(3) + reference(4)))).toBe('A[^a] b[^1][^b] c[^b] d[^a] end.\n\n[^1]: New.\n\n[^a]: Note a.\n\n[^b]: Note b.\n');
+    expect(await saved(notes, xml => xml.replace(/( end\.<\/w:t><\/w:r>)/, '$1' + reference(4)))).toBe('A[^a] b[^1] c[^b] d[^a] end.[^b]\n\n[^1]: New.\n\n[^a]: Note a.\n\n[^b]: Note b.\n');
+  });
+
+  test('go to the note they went to, with another\'s text in it, not to one someone added right before it', async () => {
+    const both = note(4, '_MdNote2_Copy_1', 'Note b.').replace('</w:p>', '<w:bookmarkStart w:id="99" w:name="_MdNote1_Copy_1"/><w:bookmarkEnd w:id="99"/><w:r><w:t xml:space="preserve"> Note a.</w:t></w:r></w:p>');
+    const added = (xml: string) => xml.replace(/<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s, reference(3) + reference(4));
+    expect(await saved([note(2, '', 'Rest.'), note(3, '', 'New.'), both], added)).toBe('A[^a] b[^1][^b] c[^b] d[^a] end.\n\n[^1]: New.\n\n[^a]: Rest.\n\n[^b]: Note b. Note a.\n');
   });
 
   // As an earlier export wrote them, with only the marks before their references
@@ -590,6 +626,11 @@ test('a paragraph joined to the bibliography is still apart from the one before 
 
 test('a mark in a note after the first is the one export wrote, however many times LibreOffice saved it', () => {
   expect(['_MdNote2', '_MdLayout0_6_Copy_1', '_MdNote2_Copy_1_Copy_3', '_Ref12_Copy_1', 'My_Copy_1'].map(asExported)).toEqual(['_MdNote2', '_MdLayout0_6', '_MdNote2', '_Ref12_Copy_1', 'My_Copy_1']);
+  // In German, Italian and Russian, and cut at 40 characters
+  const names = ['_MdNote12_Kopie_1', 'Copia_Copia__MdNote12_1_1', '_MdNote12_Копия_1_Копия_2', '_MdNote12_Copy_1_Copy_1_Copy_1_Copy_1_C1'];
+  expect(names.map(asExported)).toEqual(names.map(() => '_MdNote12'));
+  expect(['_MdNote12', ...names].map(copiesOf)).toEqual([0, 1, 2, 2, 4]);
+  for (const name of ['_MdWritten3_14', '_MdLineEnd_3', '_MdLinkText5', '_MdLinkTextPlace5', '_MdAdded_ab12c_3', '_MdAlone010_3']) expect([name, name + '_Kopie_1', 'Copia_' + name + '_1'].map(asExported)).toEqual([name, name, name]);
 });
 
 test('a comment on the start of a link LibreOffice cut short leaves the rest of it a link', async () => {
