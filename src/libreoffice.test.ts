@@ -638,10 +638,12 @@ test('a mark in a note after the first is the one export wrote, however many tim
   // In German, Italian, Russian and Catalan, and cut at 40 characters
   const names = ['_MdNote12_Kopie_1', 'Copia_Copia__MdNote12_1_1', '_MdNote12_Копия_1_Копия_2', '_MdNote12_Copy_1_Copy_1_Copy_1_Copy_1_C1', 'Copia_Copia_Copia_Copia_Copia__MdNote12_', 'Còpia_de_Còpia_de_Còpia_de__MdNote12_1_1'];
   expect(names.map(asExported)).toEqual(names.map(() => '_MdNote12'));
-  expect(['_MdNote12', ...names].map(copiesOf)).toEqual([0, 1, 2, 2, 5, 5, 3]);
-  // Saved in two or three languages, and cut right after a number, or in the mark's own name
-  const mixed = ['Copia__MdNote2_Copy_1_1', 'Copia__MdNote2_1_Copy_1_Copy_1', 'Còpia_de_Copia__MdNote2_Kopie_1_1_1', '_MdNote12_másolat_1_másolat_1_másolat_1_'];
-  expect(mixed.map(name => [asExported(name), copiesOf(name)])).toEqual([['_MdNote2', 2], ['_MdNote2', 3], ['_MdNote2', 3], ['_MdNote12', 4]]);
+  expect(['_MdNote12', ...names].map(copiesOf)).toEqual([0, 1, 2, 2, 40, 70, 67]);
+  // Saved in two or three languages, and cut there, or in the mark's own name
+  const mixed = ['Copia__MdNote2_Copy_1_1', 'Copia__MdNote2_1_Copy_1_Copy_1', 'Còpia_de_Copia__MdNote2_Kopie_1_1_1', 'Copia_Copia__MdNote2_1_1_Copy_1_Copy_1_C', 'Copia_Copia_Copia__MdNote2_1_1_1_Copy_1_'];
+  expect(mixed.map(name => [asExported(name), copiesOf(name)])).toEqual([['_MdNote2', 2], ['_MdNote2', 3], ['_MdNote2', 3], ['_MdNote2', 52], ['_MdNote2', 58]]);
+  // A copy's and its original's, which it cut alike, but for a number to tell them apart
+  for (const [first, second] of [['_MdNote12_Kopie_1_Kopie_1_Kopie_1_Kopie_', '_MdNote12_Kopie_1_Kopie_1_Kopie_1_Kopie1'], ['_MdNote2_másolat_1_másolat_1_másolat_1_m', '_MdNote2_másolat_1_másolat_1_másolat_1_1']]) expect(copiesOf(second)).toBe(copiesOf(first));
   expect(asExported('Còpia_de_Còpia_de_Còpia_de__MdWritten0_1')).toBe('Còpia_de_Còpia_de_Còpia_de__MdWritten0_1');
   for (const name of ['_MdWritten3_14', '_MdLineEnd_3', '_MdLinkText5', '_MdLinkTextPlace5', '_MdAdded_ab12c_3', '_MdAlone010_3']) expect([name, name + '_Kopie_1', 'Copia_' + name + '_1'].map(asExported)).toEqual([name, name, name]);
 });

@@ -547,9 +547,10 @@ function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNo
 }
 
 // A copy's name: "%1 Copy 1" of the mark's, or as the language of LibreOffice
-// has it, "%1 Kopie 1" or "Copia de %1 1", with each space a _, and cut where
-// it's longer than 40 characters
+// has it, "%1 Kopie 1" or "Copia de %1 1", with each space a _
 const COPY = /^([^_].*_)?(_Md(?:Note\d+|LinkText(?:Place)?\d+|(?:Added|Deleted)_[a-z\d]+_\d+|[A-Za-z]+\d*_\d+))(?:_(.*))?$/;
+// Where it cuts one that's longer
+const LONGEST = 40;
 /** The mark's own name in such a name, and what's before and after it. One
  *  with words before it and no number after it is cut, maybe in its own. */
 function partsOfCopy(name: string): { before: string; mark: string; after?: string } | undefined {
@@ -559,13 +560,12 @@ function partsOfCopy(name: string): { before: string; mark: string; after?: stri
 /** The name of a mark of ours as export wrote it, which LibreOffice adds
  *  _Copy_1 to in every note but the first, and in a copy someone pastes */
 export const asExported = (name: string): string => partsOfCopy(name)?.mark ?? name;
-/** How many times it added that, by the words around the name, as people whose
- *  LibreOffice is in different languages can save one file, and once more
- *  where it's cut before the last */
+/** How many times it added that: a number at the end for each, in any language.
+ *  One that's cut has more than one that isn't, and of two, the one with more
+ *  before it has, as that's never cut. */
 export function copiesOf(name: string): number {
-  const { before = '', after } = partsOfCopy(name) ?? {};
-  const words = (text: string) => text.split('_').filter(word => word !== '' && word !== 'de' && !/^\d+$/.test(word)).length;
-  return after === undefined ? 0 : words(before) + words(after) + (!before && /(?:^|_)$/.test(after) ? 1 : 0);
+  const { before = '', after = '' } = partsOfCopy(name) ?? {};
+  return name.length < LONGEST ? after.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0 : LONGEST + before.length;
 }
 
 // How it writes an accent export writes otherwise
