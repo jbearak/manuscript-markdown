@@ -5957,19 +5957,19 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   const counts = new Map<number, number>();
   for (const { note, suffixes } of [...marked.values()].flat()) if (!firsts.has(note)) counts.set(suffixes, (counts.get(suffixes) ?? 0) + 1);
   const [usual] = [...counts].reduce((most, next) => next[1] > most[1] || next[1] === most[1] && next[0] < most[0] ? next : most, [Infinity, 0]);
-  const copies = new Set<string>(), several = new Set<string>(), once = new Set<string>();
+  const several = new Set<string>(), once = new Set<string>();
   for (const { note } of [...marked.values()].flat()) (once.has(note) ? several : once).add(note);
   for (const [id, notes] of marked) {
     // The original of those has the fewest suffixes, but a copy that's the
     // first note has one fewer for each time the file was opened since. Where
-    // that leaves two, it's the one after the paper's own mark, or else not
-    // the first note.
+    // that leaves two, it's the one after the paper's own mark. Of two there,
+    // it's not the first note, unless the other has more than most, or else
+    // the one right after the mark, as names LibreOffice cut are all as long.
     const fewest = notes.reduce((least, { isFirst, suffixes }) => isFirst ? least : Math.min(least, suffixes), Infinity);
     const likely = notes.filter(({ isFirst, suffixes }) => isFirst || suffixes === fewest), [stretch, at] = own.get(id) ?? [[], 0];
-    const after = likely.length === 1 ? [] : likely.filter(({ note }) => stretch.includes(note, at));
-    const original = after.length > 0 ? after.reduce((best, next) => next.suffixes <= best.suffixes ? next : best) : likely[likely.length - 1];
+    const after = likely.length === 1 ? [] : likely.filter(({ note }) => stretch.includes(note, at)), later = after.filter(({ isFirst, suffixes }) => !isFirst && suffixes <= usual);
+    const original = (later.length > 0 ? later : after).reduce((best, next) => next.suffixes < best.suffixes ? next : best, later[0] ?? after[0] ?? likely[likely.length - 1]);
     byText.set(id, { note: original.note, isAtStart: original.isAtStart, isCopy: original.suffixes > usual });
-    for (const { note, isAtStart } of notes) if (isAtStart && note !== original.note) copies.add(note);
   }
   for (const stretch of stretches) stretch.forEach((mark, k) => {
     if (typeof mark !== 'object' || mark.isCopy) return;

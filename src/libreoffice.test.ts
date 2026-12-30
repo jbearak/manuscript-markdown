@@ -416,6 +416,15 @@ describe('a note and what refers to it again', () => {
     expect(swapped).toBe('[^1]A[^2] b[^b] c[^b] d[^a] end.\n\n[^1]: New.\n\n[^2]: Note b. A changed copy.\n\n[^b]: Note b.\n');
   });
 
+  test('are the original, not a copy of it right beside it, once LibreOffice saved the file more', async () => {
+    // Right before the first note, whose name the copy keeps as the original's grows
+    const first = [note(2, '_MdNote1_Copy_1', 'A changed copy.'), note(3, '_MdNote1_Copy_1_Copy_1_Copy_1', 'Note a.'), note(4, '_MdNote2_Copy_1_Copy_1_Copy_1', 'Note b.')];
+    expect(await saved(first, xml => later(xml).replace(/(<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>)/s, reference(2) + '$1'))).toBe('A[^1][^a] b[^b] c[^b] d[^a] end.\n\n[^1]: A changed copy.\n\n[^a]: Note a.\n\n[^b]: Note b.\n');
+    // Right after one, whose names it cuts at 40 characters, the copy's first
+    const four = '_MdNote2_Copy_1_Copy_1_Copy_1_Copy_1', pasted = (xml: string) => xml.replace(/<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s, '$&' + reference(4));
+    for (const marks of [[four, four + '_Cop'], [four + '_Cop', four + '_Co1']]) expect(await saved([A, note(3, marks[0], 'Note b.'), note(4, marks[1], 'A changed copy.')], pasted)).toBe('A[^a] b[^b][^1] c[^b] d[^a] end.\n\n[^1]: A changed copy.\n\n[^a]: Note a.\n\n[^b]: Note b.\n');
+  });
+
   test('go to no note someone put in Word where they deleted theirs, but to the one they moved its text to', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('A[^a] B[^b] C[^b] D[^a].\n\n[^a]: One.\n\n[^b]: Two.\n')).docx), xml = await zip.file('word/footnotes.xml')!.async('string');
     const [moved] = /<w:bookmarkStart [^>]*"_MdNote2"[^>]*>.*?(?=<\/w:p>)/s.exec(xml)!, back = async (notes: string) => {
@@ -629,7 +638,7 @@ test('a mark in a note after the first is the one export wrote, however many tim
   // In German, Italian and Russian, and cut at 40 characters
   const names = ['_MdNote12_Kopie_1', 'Copia_Copia__MdNote12_1_1', '_MdNote12_Копия_1_Копия_2', '_MdNote12_Copy_1_Copy_1_Copy_1_Copy_1_C1'];
   expect(names.map(asExported)).toEqual(names.map(() => '_MdNote12'));
-  expect(['_MdNote12', ...names].map(copiesOf)).toEqual([0, 1, 2, 2, 4]);
+  expect(['_MdNote12', ...names].map(copiesOf)).toEqual([0, 1, 2, 2, 5]);
   for (const name of ['_MdWritten3_14', '_MdLineEnd_3', '_MdLinkText5', '_MdLinkTextPlace5', '_MdAdded_ab12c_3', '_MdAlone010_3']) expect([name, name + '_Kopie_1', 'Copia_' + name + '_1'].map(asExported)).toEqual([name, name, name]);
 });
 

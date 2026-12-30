@@ -553,8 +553,11 @@ const COPY = /^(?:[^_].*_)?(_Md(?:Note\d+|LinkText(?:Place)?\d+|(?:Added|Deleted
 /** The name of a mark of ours as export wrote it, which LibreOffice adds
  *  _Copy_1 to in every note but the first, and in a copy someone pastes */
 export const asExported = (name: string): string => COPY.exec(name)?.[1] ?? name;
-/** How many times it added that */
-export const copiesOf = (name: string): number => COPY.exec(name)?.[2]?.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0;
+/** How many times it added that, once more where the last is cut */
+export function copiesOf(name: string): number {
+  const added = COPY.exec(name)?.[2];
+  return added === undefined ? 0 : (added.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0) + (/(?:^|_)\d+$/.test(added) ? 0 : 1);
+}
 
 // How it writes an accent export writes otherwise
 const ACCENTS: Record<string, string> = { '\u0302': '^', 'ˆ': '^', '\u0303': '~', '\u0305': '¯', '\u0307': '˙', '\u0308': '¨', '\u030C': 'ˇ' };
