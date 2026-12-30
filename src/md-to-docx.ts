@@ -3019,8 +3019,8 @@ function equationXml(run: MdRun, state: DocxGenState, warnings?: string[]): stri
   return writtenMark(equationMark(run.text, !!run.display, run.bareLatex), state) + generateMathXml(run.text, !!run.display, warnings);
 }
 
-/** The property of the document's layouts */
-function layoutProps(state: DocxGenState): CustomPropEntry[] {
+/** The property of the layouts of the document whose body is `documentXml` */
+function layoutProps(state: DocxGenState, documentXml: string): CustomPropEntry[] {
   if (!state.layouts) return [];
   const { document, blocks, written, dates, placeTexts } = state.layouts;
   const commentIds = new Set(state.comments.map(comment => comment.id));
@@ -3029,7 +3029,8 @@ function layoutProps(state: DocxGenState): CustomPropEntry[] {
     const id = state.commentIdMap.get(name.slice(1));
     return id !== undefined && commentIds.has(id);
   });
-  const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name])), state.consecutiveReplyParaIds), { end, usualEnd, ...own } = document;
+  const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name])), state.consecutiveReplyParaIds,
+    state.comments.length > 1 ? Array.from(documentXml.matchAll(/<w:commentReference w:id="(\d+)"/g), ([, id]) => Number(id)) : []), { end, usualEnd, ...own } = document;
   const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
     const block = JSON.parse(key) as BlockLayout;
     const own = { ...block, ...block.above ? { above: placed(block.above) } : {}, ...block.below ? { below: placed(block.below) } : {} };
@@ -6519,7 +6520,7 @@ export async function convertMdToDocx(
     pushAll(customProps, listIndentOverrideProps(state.listIndentOverrides));
     pushAll(customProps, listItemIndentOverrideProps(state.listItemIndentOverrides));
     pushAll(customProps, listBlankLineProps(state.listBlankLines));
-    pushAll(customProps, layoutProps(state));
+    pushAll(customProps, layoutProps(state, finalDocumentXml));
     pushAll(customProps, blockquoteGapProps(state.blockquoteGaps));
     pushAll(customProps, blockquotePreContentBlankLineProps(state.blockquotePreContentBlankLines));
     pushAll(customProps, blockquotePostContentBlankLineProps(state.blockquotePostContentBlankLines));

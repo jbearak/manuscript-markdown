@@ -26076,7 +26076,7 @@ async function convertDocxWith(
   const savedByLibreOffice = await isSavedByLibreOffice(zip);
   // The IDs the comments' paragraphs had as exported, as LibreOffice gives
   // them others, or none, and Word may number the comments again
-  const prints = paperLayout?.comments?.prints, exportedIds = prints && exportedCommentIds(comments, prints, !savedByLibreOffice);
+  const prints = paperLayout?.comments?.prints, exportedIds = prints && exportedCommentIds(comments, prints, !savedByLibreOffice, paperLayout?.comments?.order);
   const paraIdOf = (id: string) => exportedIds ? exportedIds.get(id) : comments.get(id)!.paraId;
   // Mark parent comments whose replies were originally in consecutive format
   if (consecutiveReplyParaIds && consecutiveReplyParaIds.size > 0) {

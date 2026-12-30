@@ -253,8 +253,9 @@ export interface DocumentLayout {
    *  its ID, as Word numbers its comments again once there's another. And
    *  what else tells each of those apart, and each whose replies are after
    *  it and not in it (see commentPrint), as LibreOffice gives comments'
-   *  paragraphs IDs of its own, or none. */
-  comments?: { gaps: string[][]; of: Record<string, CommentForm>; prints?: Record<string, string> };
+   *  paragraphs IDs of its own, or none. And those in the order they're on
+   *  the text, as it puts them, where the paper writes them in another. */
+  comments?: { gaps: string[][]; of: Record<string, CommentForm>; prints?: Record<string, string>; order?: string[] };
   /** What its file has that its text lacks: a byte order mark, and the line
    *  ends Windows writes on every line, on its sections' too */
   file?: FileForm;
@@ -290,10 +291,11 @@ const who = (print: string): string => print.slice(0, 5);
  *  by its number now: by that ID, where the program that saved the file
  *  `keepsIds`, as Word does, then by what else tells it apart, and last by
  *  who wrote it and when alone, where that's one comment, as its text can be
- *  edited */
-export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & { paraId?: string }>, prints: Readonly<Record<string, string>>, keepsIds: boolean): Map<Id, string> {
-  // In the paper's order, which an object isn't in, as its number-like keys come first
-  const ids = new Map<Id, string>(), left = new Set(Object.keys(prints).sort());
+ *  edited. Those in the paper are in the `order` they're on its text, or as
+ *  it writes them. */
+export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & { paraId?: string }>, prints: Readonly<Record<string, string>>, keepsIds: boolean, order: readonly string[] = []): Map<Id, string> {
+  // Which an object isn't in, as its number-like keys come first
+  const ids = new Map<Id, string>(), left = new Set([...order.filter(paraId => prints[paraId] !== undefined), ...Object.keys(prints).sort()]);
   let read = [...comments].map(([id, comment]) => ({ id, paraId: comment.paraId ?? '', print: commentPrint(comment) }));
   const groupsOf = <Item>(items: Iterable<Item>, keyOf: (item: Item) => string): Map<string, Item[]> => {
     const groups = new Map<string, Item[]>();
@@ -367,8 +369,9 @@ export interface CommentLayout { gaps?: string[]; byId?: true; around?: boolean;
 export const replyGapsAsImported = (replies: number): string[] => [...Array.from({ length: replies }, () => '\n  '), '\n'];
 
 /** The layouts of those of `comments` import would write otherwise, or
- *  undefined with none */
-export function commentLayouts(comments: ReadonlyArray<CommentText & { id: number; paraId: string; layout?: CommentLayout }>, ids: ReadonlyMap<number, string>, consecutive: ReadonlySet<string>): DocumentLayout['comments'] {
+ *  undefined with none, given the names of those with one, `ids`, and the
+ *  numbers of all in the order they're on the text, `places` */
+export function commentLayouts(comments: ReadonlyArray<CommentText & { id: number; paraId: string; layout?: CommentLayout }>, ids: ReadonlyMap<number, string>, consecutive: ReadonlySet<string>, places: readonly number[]): DocumentLayout['comments'] {
   const uses = new Map<string, number>();
   for (const { layout } of comments) if (layout?.gaps) uses.set(JSON.stringify(layout.gaps), (uses.get(JSON.stringify(layout.gaps)) ?? 0) + 1);
   const keys = [...uses.keys()].sort((a, b) => uses.get(b)! - uses.get(a)!);
@@ -389,7 +392,8 @@ export function commentLayouts(comments: ReadonlyArray<CommentText & { id: numbe
   // it, were it deleted
   const printed = comments.map(comment => [comment.paraId, commentPrint(comment)]), noted = new Set(printed.flatMap(([paraId, print]) => of[paraId] || consecutive.has(paraId) ? [who(print)] : []));
   for (const [paraId, print] of printed) if (noted.has(who(print))) prints[paraId] = print;
-  return Object.keys(prints).length > 0 ? { gaps: usual ? [] : gaps, of, prints } : undefined;
+  const byNumber = new Map(comments.map(({ id, paraId }) => [id, paraId])), order = places.map(id => byNumber.get(id) ?? '').filter(paraId => prints[paraId] !== undefined);
+  return Object.keys(prints).length > 0 ? { gaps: usual ? [] : gaps, of, prints, ...order.some((paraId, k) => k > 0 && paraId < order[k - 1]) ? { order } : {} } : undefined;
 }
 
 /** What is around `replies` in a comment, as the paper has it around as
@@ -546,7 +550,8 @@ export function readDocumentLayout(json: string): DocumentLayout | undefined {
     const isSpace = (text: unknown) => text === undefined || typeof text === 'string' && !/[^\s]/.test(text);
     if (read.comments !== undefined && !(Array.isArray(read.comments.gaps) && read.comments.gaps.every(gaps => Array.isArray(gaps) && gaps.length > 1 && gaps.every(isSpace))
       && Object.values(read.comments.of).every(of => Array.isArray(of) && of.length >= 2 && of.length <= 4 && of.every((part, k) => k === 3 ? typeof part === 'string' && /^[^\s{}>]+$/.test(part) : Number.isInteger(part)))
-      && Object.values(read.comments.prints ?? {}).every(print => matches(print, /^[a-z\d]{10}$/)))) return undefined;
+      && Object.values(read.comments.prints ?? {}).every(print => matches(print, /^[a-z\d]{10}$/))
+      && (read.comments.order === undefined || Array.isArray(read.comments.order) && read.comments.order.every(id => typeof id === 'string')))) return undefined;
     if (!Array.isArray(read.blocks) || read.end !== undefined && !isGap(read.end) || !(read.written ?? []).every(text => typeof text === 'string')) return undefined;
     if (!read.blocks.every(isBlockLayout)) return undefined;
     const { emphasis, bullet, delimiter, bareChanges, credits, own } = read;

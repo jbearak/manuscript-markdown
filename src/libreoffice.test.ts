@@ -749,6 +749,21 @@ describe('comments without the IDs export gave their paragraphs', () => {
     }
   });
 
+  test('are in the order they\'re on the text, as LibreOffice puts them, not the one their own is in', async () => {
+    const markdown = 'A {#7}one{/7} and {==two==}{>>Source?<<}.\n\n{#7>>Source?<<}\n';
+    for (const edited of [undefined, 0, 1]) {
+      const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx), xml = await zip.file('word/comments.xml')!.async('string'), all = xml.match(/<w:comment .*?<\/w:comment>/gs)!;
+      const placed = [...(await zip.file('word/document.xml')!.async('string')).matchAll(/<w:commentReference (w:id="\d+")/g)].map(([, id], k) => all.find(comment => comment.includes(id))!.replace('Source?', own => k === edited ? 'Cite it.' : own));
+      zip.file('docProps/app.xml', '<Properties><Application>LibreOffice/26.8</Application></Properties>');
+      zip.file('word/comments.xml', xml.replace(/<w:comment .*<\/w:comment>/s, () => placed.join('')).replace(/ w14:paraId="[^"]*"/g, ''));
+      // The first on the text is the second written
+      let k = 1;
+      expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown.replace(/Source\?/g, own => k-- === edited ? 'Cite it.' : own));
+    }
+    // And in a file LibreOffice saved, whose two by Bo in one minute are so too
+    expect(await afterEdit(xml => xml.replace('<w:t>Which?</w:t>', '<w:t>Say why?</w:t>'), 'word/comments.xml')).toBe(text('paper.md').replace('Which?', 'Say why?'));
+  });
+
   test('keep how each is written where someone deletes another of the same person and minute', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('A {++{==one==}{>>First.<<}++}.\n\nB {=={++two++}==}{>>Second.<<}.\n')).docx);
     for (const [path, first] of [['word/comments.xml', /<w:comment .*?<\/w:comment>/s], ['word/document.xml', /<w:commentRangeStart w:id="0"\/>|<w:commentRangeEnd w:id="0"\/>|<w:r>(?:(?!<\/w:r>).)*<w:commentReference w:id="0"\/><\/w:r>/gs]] as const) {

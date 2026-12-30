@@ -61,7 +61,7 @@ Some things it loses for good:
 - **Comments in the middle of a link's text**: once someone has opened and saved the file three times, the words after the comment aren't in the link any more.
 - **Comments with IDs on the same words**: LibreOffice always puts one inside the other, so `{#1}{#2}text{/1}{/2}` comes back as `{#2}{#1}text{/1}{/2}`.
 - **Line ends in comments**: one in a comment's text comes back as a blank line.
-- **Comments by one person in one minute**, or with no name or date: where someone deletes one, and edits another or leaves one with the same words, that one can come back written as the deleted one was, as with its ID.
+- **Comments by one person in one minute**, or with no name or date: where someone deletes one, and edits another or leaves one with the same words, that one can come back without its ID, or written as the deleted one was, as with that one's.
 - **Pictures used more than once**: when someone deletes the first of them, the others come back with a file name of their own and their size in pixels.
 
 ## Round-Trip Features
