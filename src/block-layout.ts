@@ -414,6 +414,13 @@ export function partsOf<T extends unknown[]>(written: string | undefined, parts:
 }
 export const isWrittenMark = (name: string): boolean => name.startsWith('_MdWritten') && WRITTEN_NAME.test(name);
 
+/** The name of the mark in a note, which has the ID export gave it, as Word
+ *  numbers its notes again once someone adds one, and LibreOffice whenever it
+ *  saves */
+const NOTE_NAME = /^_MdNote(\d+)$/;
+export const noteMarkName = (id: string | number): string => '_MdNote' + id;
+export const noteOfMark = (name: string): string | undefined => NOTE_NAME.exec(name)?.[1];
+
 /** The name of the mark in a table's cell with a number that table-digits or
  *  the like writes otherwise than the paper, whose `written` has the cell's
  *  Markdown in the paper, and as export wrote it */

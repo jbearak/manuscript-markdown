@@ -78,6 +78,8 @@ python3 scripts/libreoffice-save.py /tmp/word
 bun scripts/round-trip.ts --from /tmp/word ~/papers
 ```
 
+Run the script twice for what a second save changes, as LibreOffice reads its own files otherwise than export's.
+
 `src/libreoffice.ts` undoes what LibreOffice changes before import reads the file, and `src/libreoffice.test.ts` imports a paper it saved.
 
 `src/round-trip.test.ts` does the same with the short papers in `test/fixtures/round-trip-cases.txt`, one a line, with random papers, and with every two kinds of block (`test/block-pairs.ts`). When one comes back otherwise, add the least of it that does as a line there. `src/docs-roundtrip.test.ts` does the repository's own Markdown.

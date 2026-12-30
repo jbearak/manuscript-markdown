@@ -11,7 +11,7 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
-import { codeLookOf, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
+import { asExported, codeLookOf, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -45,7 +45,7 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
-import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
+import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteMarkName, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
 import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks } from './link-forms';
@@ -3354,7 +3354,7 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const prefixed = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
-  const named = bodyOrNotes && /HYPERLINK|<(?:w:hyperlink|w:drawing|m:oMath)|_Md/.test(text) && await isSavedByLibreOffice(zip)
+  const named = bodyOrNotes && await isSavedByLibreOffice(zip)
     ? await withoutLibreOffice(zip, path, prefixed) : prefixed;
   const crossRefMap = bodyOrNotes && text.includes('fldSimple') ? await extractFootnoteCrossRefMapping(zip) ?? undefined : undefined;
   const nodes = bodyOrNotes && text.includes('fldSimple') ? withComplexFields(named, instruction => isKnownField(instruction, crossRefMap)) : named;
@@ -5832,18 +5832,28 @@ export async function extractFootnoteCrossRefMapping(data: Uint8Array | JSZip): 
   return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_FOOTNOTE_CROSSREFS');
 }
 
-/** Those, each to the note its bookmark is in now, as Word gives notes other
- *  numbers once someone adds one */
-async function notesByBookmark(zip: JSZip): Promise<Map<string, string> | null> {
-  const mapping = await extractFootnoteCrossRefMapping(zip);
-  if (!mapping?.size) return mapping;
+/** The note each bookmark in one is in now, by the name export gave it, as
+ *  Word numbers notes again once someone adds one, and LibreOffice whenever
+ *  it saves */
+async function bookmarkedNotes(zip: JSZip): Promise<Map<string, string>> {
+  const notes = new Map<string, string>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
     let note = '';
     for (const [, kind, id, name] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)/g)) {
       if (kind) note = kind + ':' + xmlNumberId(id);
-      else if (note && mapping.has(name)) mapping.set(name, note);
+      else if (note && !notes.has(asExported(name))) notes.set(asExported(name), note);
     }
   }
+  return notes;
+}
+
+/** Those, each to the note it goes to now: the one with its bookmark, which
+ *  LibreOffice leaves out of some, or else with that note's mark */
+async function notesByBookmark(zip: JSZip): Promise<Map<string, string> | null> {
+  const mapping = await extractFootnoteCrossRefMapping(zip);
+  if (!mapping?.size) return mapping;
+  const notes = await bookmarkedNotes(zip);
+  for (const [name, note] of mapping) mapping.set(name, notes.get(name) ?? notes.get(noteMarkName(note.slice(note.indexOf(':') + 1))) ?? note);
   return mapping;
 }
 
@@ -8106,7 +8116,7 @@ function parseNoteBody(
               target.push({
                 type: 'footnote_ref',
                 ...noterefInfo,
-                ...writtenMarkNear(target),
+                ...writtenMarkBefore(target),
                 commentIds: new Set(activeComments),
                 ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
@@ -8143,7 +8153,7 @@ function parseNoteBody(
           // refer to (see convertDocx)
           const noteId = xmlNumberId(getAttr(node, 'id'));
           if (noteId) {
-            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkNear(target),
+            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkBefore(target),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
 
@@ -8493,7 +8503,7 @@ interface NoteEntry {
 }
 
 /** A reference to a note, and the mark before it (see DocumentLayout.written) */
-type NoteReference = { noteId: string; noteKind: 'footnote' | 'endnote'; writtenMark?: string };
+type NoteReference = { noteId: string; noteKind: 'footnote' | 'endnote' };
 
 /** The note references in `items`, in table cells too, in order, after `refs` */
 function noteReferences(
@@ -8501,7 +8511,7 @@ function noteReferences(
 ): NoteReference[] {
   for (const item of items) {
     if (item.type === 'footnote_ref') {
-      refs.push({ noteId: item.noteId, noteKind: item.noteKind, writtenMark: item.writtenMark });
+      refs.push({ noteId: item.noteId, noteKind: item.noteKind });
     } else if (item.type === 'table') {
       for (const row of item.rows) {
         for (const cell of row.cells) {
@@ -10292,7 +10302,7 @@ export async function extractDocumentContent(
                 type: 'footnote_ref',
                 noteId: noterefInfo.noteId,
                 noteKind: noterefInfo.noteKind,
-                ...writtenMarkNear(target),
+                ...writtenMarkBefore(target),
                 commentIds: new Set(activeComments),
                 ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
@@ -10366,7 +10376,7 @@ export async function extractDocumentContent(
         } else if (key === 'w:footnoteReference' || key === 'w:endnoteReference') {
           const noteId = xmlNumberId(getAttr(node, 'id'));
           if (noteId) {
-            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkNear(target),
+            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkBefore(target),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
         } else if (key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) {
@@ -11142,8 +11152,11 @@ const aloneBefore = (target: ContentItem[]): { alone?: Emphasis[] } => {
 function writtenMarkOfLink(target: ContentItem[], link: unknown): string | undefined {
   const { writtenMark } = writtenMarkBefore(target);
   if (writtenMark !== undefined) return writtenMark;
-  const first = asXmlNodes(link)[0], name = first?.['w:bookmarkStart'] === undefined ? undefined : getAttr(first, 'name');
-  return name && isWrittenMark(name) ? name : writtenMarkNear(target).writtenMark;
+  for (const node of asXmlNodes(link)) {
+    if (node['w:bookmarkStart'] === undefined && node['w:bookmarkEnd'] === undefined) break;
+    if (isWrittenMark(getAttr(node, 'name'))) return getAttr(node, 'name');
+  }
+  return writtenMarkNear(target).writtenMark;
 }
 // The mark last read of whether what comes after it is in the emphasis beside it (see edgeMarkName)
 const edgeMarks = new WeakMap<ContentItem[], { edge?: 'in' | 'out'; alone?: Emphasis[]; at: number }>();
@@ -11152,12 +11165,12 @@ const edgeMarks = new WeakMap<ContentItem[], { edge?: 'in' | 'out'; alone?: Emph
  *  Word that joins another to it puts that one's after it, or of the first
  *  of another kind. One with text before it can be of a paragraph joined to
  *  one that had none (see layoutOfMark), but not one with an empty run
- *  before it, as LibreOffice writes an empty paragraph. */
+ *  before it, as LibreOffice writes an empty paragraph, or a note's number. */
 function layoutMarkOf(paraChildren: XmlNode[], isMark = isLayoutMark): string | undefined {
   let hasText = false;
   for (const child of paraChildren) {
     if (child['w:bookmarkStart'] === undefined) {
-      hasText ||= asXmlNodes(child['w:r']).some(part => part['w:rPr'] === undefined) || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
+      hasText ||= asXmlNodes(child['w:r']).some(part => part['w:rPr'] === undefined && part['w:footnoteRef'] === undefined && part['w:endnoteRef'] === undefined) || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
       continue;
     }
     const name = getAttr(child, 'name');
@@ -25723,6 +25736,7 @@ async function convertDocxWith(
     author,
     commentIdMapping,
     footnoteIdMapping,
+    notesNow,
     codeBlockLangMapping,
     noteCodeBlockStarts,
     codeBlockStyling,
@@ -25787,6 +25801,7 @@ async function convertDocxWith(
     author: extractAuthor(zip),
     commentIdMapping: extractCommentIdMapping(zip),
     footnoteIdMapping: extractFootnoteIdMapping(zip),
+    notesNow: bookmarkedNotes(zip),
     codeBlockLangMapping: extractCodeBlockLanguageMapping(zip),
     noteCodeBlockStarts: extractIdMappingFromCustomXml(zip, 'MANUSCRIPT_NOTE_CODE_BLOCKS'),
     codeBlockStyling: extractCodeBlockStyling(zip),
@@ -26151,19 +26166,13 @@ async function convertDocxWith(
   // must not take that note's label (and with it, the file that owns it).
   const sections = readMarkdownSections(markdownEmbeds);
   const reservedLabels = sections ? sectionNoteLabels(sections) : new Set(footnoteIdMapping?.values());
-  // A note's label is in the mark before its reference, as Word gives notes
-  // other numbers once someone adds one, whose own has no label then. A
-  // cross-reference to it, which can come before that, has no mark.
+  // By the note's mark, where it has one, as a note someone added hasn't
   const noteLabels = new Map<string, string>();
-  if (layout) {
-    const refs = [...refOrder];
-    for (const { content } of [...footnotes.values(), ...endnotes.values()]) noteReferences(content, refs);
-    for (const { noteKind, noteId, writtenMark } of refs) {
-      const [label] = partsOf<[string]>(writtenOfMark(writtenMark, layout), 's') ?? [];
-      if (label !== undefined && !noteLabels.has(noteKind + ':' + noteId)) noteLabels.set(noteKind + ':' + noteId, label);
-    }
-    for (const label of noteLabels.values()) reservedLabels.add(label);
+  for (const [name, key] of notesNow) {
+    const id = noteOfMark(name);
+    if (id !== undefined && !noteLabels.has(key)) noteLabels.set(key, footnoteIdMapping?.get(id) ?? id);
   }
+  for (const label of noteLabels.values()) reservedLabels.add(label);
   const addNote = (ref: NoteReference, reached: boolean) => {
     const key = ref.noteKind + ':' + ref.noteId;
     if (assignedLabels.has(key)) return;

@@ -37,9 +37,24 @@ others](guide.md#rates)--}{@Ann (2026-01-05 10:00)}.
 
 Most *{#8}did{/8}{#8>>@Ann (2026-01-06 12:00) | How many?<<}* and {==some
 
-didn't==}{>>@Bo (2026-01-06 12:00) | Which?<<} at all.
+didn't==}{>>@Bo (2026-01-06 12:00) | Which?<<} at all. One is [{#9}in{/9}{#9>>@Ann (2026-01-06 13:00) | In what?<<} a link](https://example.org).
 
 [^n]: A note with $\hat{\beta}$ and [a link](https://example.org).
+
+# Notes
+
+Rates[^kinds] are births[^same] per person,[^same] and counts[^twin] are not.[^kinds]
+
+[^kinds]: Of two kinds:
+
+    - one, and
+    - __another__
+
+    > As quoted.
+
+[^same]: The same text.
+
+[^twin]: The same text.
 
 # Methods
 
@@ -60,7 +75,7 @@ In $\text{births in 2010 to 2015} \in \mathbb{R}$, $\bigcup_{i=1}^n A_i$ and $\b
 $\text{Sum} = \mathrm{Log}(x) + \operatorname{int}(A)$.
 
 | Term          | Value |
-| ------------- | ----- |
+| ------------- | ----: |
 | $\beta_1 = 2$ | $n$   |
 | **Rate**      | 1.25  |
 
@@ -92,6 +107,10 @@ Both @fig-rates and @fig-again show it.
 
 <!-- landscape -->
 
-A wide page.
+A wide page, with the sources:
+
+<!-- references -->
 
 <!-- /landscape -->
+
+The end, by {==one count==}{>>@Ann (2026-01-06 14:00) | Whose?<<}[@smith2020].

@@ -5,13 +5,14 @@ import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { commentPrint, exportedCommentIds } from './block-layout';
-import { isLibreOffice, isSavedAddress, keepsAddress } from './libreoffice';
+import { asExported, isLibreOffice, isSavedAddress, keepsAddress } from './libreoffice';
 import { changedFiles } from '../test/round-trip';
 
 // A paper with each thing LibreOffice writes otherwise, as export wrote it
-// and LibreOffice 26.8 saved it: with no edits, and with some
-// (`edited.docx`, whose Markdown is `edited.md`). To make them again, export
-// paper.md and open and save it in LibreOffice.
+// and LibreOffice 26.8 saved it: with no edits (`saved.docx`), then again
+// (`saved-again.docx`), and with some (`edited.docx`, whose Markdown is
+// `edited.md`). To make them again, export paper.md and open and save it in
+// LibreOffice.
 const FOLDER = join(import.meta.dir, '../test/fixtures/libreoffice');
 const read = (name: string) => new Uint8Array(readFileSync(join(FOLDER, name)));
 const text = (name: string) => readFileSync(join(FOLDER, name), 'utf8');
@@ -27,6 +28,11 @@ async function afterEdit(edit: (xml: string) => string, path = 'word/document.xm
 describe('a paper LibreOffice saved', () => {
   test('comes back as it was', async () => {
     expect(await changedFiles(join(FOLDER, 'paper.md'), text('paper.md'), async () => read('saved.docx'))).toEqual([]);
+  });
+
+  test('comes back as it was where LibreOffice saved its own file again', async () => {
+    // But for the rule right before the section break, which LibreOffice drops
+    expect((await convertDocx(read('saved-again.docx'))).markdown).toBe(text('paper.md').replace('* * *\n\n<!-- landscape -->', '<!-- landscape -->'));
   });
 
   test('comes back with only its edits', async () => {
@@ -230,6 +236,17 @@ test.each(['LibreOffice/26.8', 'Microsoft Office Word'])('text typed right befor
   }
   // Not the next one's, whose address is another
   expect(await throughLibreOffice('A [a](g.md "t") or [b](h.md) end.\n', xml => xml.replace(/<w:hyperlink[^>]*>.*?<\/w:hyperlink>/s, ''), application)).toBe('A  or [b](h.md) end.\n');
+  // Nor one to the same address
+  expect(await throughLibreOffice('A [a](g.md "t") or [b](g.md) end.\n', xml => xml.replace(/<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>/s, '$1'), application)).toBe('A a or [b](g.md) end.\n');
+});
+
+test('a citation right after one import would write the same has a mark of its own', async () => {
+  const xml = await (await JSZip.loadAsync((await convertMdToDocx('A [@a;@b] or [@a; @b] or [@a; @b].\n', { bibtex: '@book{a, title={A}}\n@book{b, title={B}}' })).docx)).file('word/document.xml')!.async('string');
+  expect(xml.match(/_MdWritten\d+_\d+/g)).toHaveLength(3);
+});
+
+test('a mark in a note after the first is the one export wrote, however many times LibreOffice saved it', () => {
+  expect(['_MdNote2', '_MdLayout0_6_Copy_1', '_MdNote2_Copy_1_Copy_3', '_Ref12_Copy_1', 'My_Copy_1'].map(asExported)).toEqual(['_MdNote2', '_MdLayout0_6', '_MdNote2', '_Ref12_Copy_1', 'My_Copy_1']);
 });
 
 test('a comment on the start of a link LibreOffice cut short leaves the rest of it a link', async () => {
@@ -245,6 +262,16 @@ test('a note typed at the end of a link\'s text there is after it, and what\'s t
   expect(await saved(note)).toStartWith('A [link](g.md)[^');
   expect(await saved('<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr><w:t>ed</w:t></w:r>' + note)).toStartWith('A [linked](g.md)[^');
   expect(await saved('<w:r><w:t>ed</w:t></w:r>')).toStartWith('A [linked](g.md) b.');
+});
+
+// And once it has saved its own file again, by the bookmark around the link's text
+test('what\'s typed at the end of a link right before a note is in it, after LibreOffice saved the file twice', async () => {
+  const inLink = (typed: string, after = '') => (xml: string) => xml.replace(/<w:hyperlink r:id="[^"]*">(.*?)<\/w:hyperlink>(<w:bookmarkEnd [^>]*\/>)<w:r>(<w:rPr><w:rStyle w:val="FootnoteReference"\/><\/w:rPr>.*?<\/w:r>)/s, (link, text, end, note) => link.replace(/<\/w:hyperlink>.*/s, '').replace(text, () => text.replace(/<w:r>/g, '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>') + end + typed + '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>' + note.replace(/<w:rPr>.*?<\/w:rPr>/s, '') + after + '</w:hyperlink>'));
+  const saved = (...typed: [string, string?]) => throughLibreOffice('A [link](g.md)[^n] b.\n\n[^n]: A note.\n', inLink(...typed)), run = (text: string, style = '') => '<w:r>' + style + '<w:t>' + text + '</w:t></w:r>', own = '<w:rPr><w:rStyle w:val="Style3"/></w:rPr>';
+  expect(await saved('')).toStartWith('A [link](g.md)[^n] b.');
+  expect(await saved(run('ed', own))).toStartWith('A [linked](g.md)[^n] b.');
+  expect(await saved(run('ed'))).toStartWith('A [linked](g.md)[^n] b.');
+  expect(await saved('', run('s', own))).toStartWith('A [link](g.md)[^n]s b.');
 });
 
 test('a link changed in Word is the new one, in each form LibreOffice takes for the old', async () => {

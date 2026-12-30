@@ -48,12 +48,15 @@ LibreOffice rewrites much of a Word file when it saves one, even with no edits: 
 Some things it loses for good:
 
 - **Comments in notes**: LibreOffice can't open a Word file with a comment in a footnote or an endnote. Move the comment to the text before you send the file.
-- **Notes after the first**: it drops the bookmarks in them, so their Markdown can come back in import's style, as `**` for `__`, and a table in one without its label.
+- **Notes after the first**: a table that ends one comes back without its label.
+- **Comments that end in or right before a deletion**: when LibreOffice opens a file it saved before, it shows all the text of such a comment as deleted, and saves it so.
+- **A rule or a display equation right before a change of page orientation**: when LibreOffice opens a file it saved before, it drops the rule, and joins the equation to the paragraph after it.
 - **Paragraphs that start with a comment on nothing**: it drops the bookmark that says how many blank lines are above one, so it comes back with one.
 - **Inserted paragraphs**: two in a row, each a change of its own by the same person at the same time, come back as one change. One that ends the paper, or is right before a table, comes back as text inserted in a paragraph, as `# {++New++}` for `{++# New++}`.
-- **Equations**: LibreOffice can't hold a few, as `\underset{x}{\max}` or `<x>`, and they come back as it shows them. So does one someone edits there, without its bold, spacing and alignment. An edit of those alone, or of a box, a strike or a phantom, isn't seen, and neither a highlight on an equation nor a tracked change in one comes back.
+- **Equations**: LibreOffice can't hold a few, as `\underset{x}{\max}` or `<x>`, and they come back as it shows them. So does one someone edits there, without its bold, spacing and alignment. An edit of those alone, or of a box, a strike or a phantom, isn't seen, and neither a highlight on an equation nor a tracked change in one comes back. A new equation that looks like one deleted before it in its paragraph can come back with that one's bold.
 - **Equations in tracked changes**: LibreOffice doesn't track equations. One beside other text of its change comes back in the change. One alone in it, or in a paragraph of its own, comes back outside it.
-- **Links**: one to an address that starts with `/`, as `/docs/data.md`, comes back written from the Word file's folder where the file has moved since LibreOffice saved it, and one that starts with `//` comes back without its site. In a link to a place in a page, as `guide.md#rates`, whose text starts with an equation, LibreOffice repeats the equation.
+- **Links**: one to an address that starts with `/`, as `/docs/data.md`, or to the paper's own folder, as `./`, comes back written from the Word file's folder where the file has moved since LibreOffice saved it, and one that starts with `//` comes back without its site. In a link to a place in a page, as `guide.md#rates`, whose text starts with an equation, LibreOffice repeats the equation.
+- **Comments with IDs on the same words**: LibreOffice always puts one inside the other, so `{#1}{#2}text{/1}{/2}` comes back as `{#2}{#1}text{/1}{/2}`.
 - **Line ends in comments**: one in a comment's text comes back as a blank line.
 
 ## Round-Trip Features
