@@ -77,7 +77,7 @@ describe('a change tracked in Word in a caption', () => {
     const equation = diagram.replace(' by {++age group++}{@Ann}', ' $x{++y++}{@Ann}$');
     expect((await edited(xml => xml.replace('w:author="Ann"', 'w:author="Bo"'), equation)).markdown).toBe(equation.replace('@Ann', '@Bo'));
     // And how the paper writes the rest, where nobody changed it
-    for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++}==} [@smith2020;@doe2021]']) {
+    for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++}==} [@smith2020;@doe2021]', '{~~a~>b~~} ~~$2$~~$3$']) {
       const paper = diagram.replace('Rates by {++age group++}{@Ann}', caption);
       expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
     }

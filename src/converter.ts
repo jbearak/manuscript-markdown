@@ -12187,11 +12187,12 @@ function readCaptions(
     // it alike, so its fig-cap stays as written (see withFigureOptions)
     const written = image.diagram && diagramFigure(image.diagram.code).caption;
     const writtenRun = written !== undefined ? figureImageRun(written, 'fig-x') : undefined;
-    // And has each change, an equation's too, by who made it
-    const isCredited = (runs: MdRun[]) => {
-      const own = captionMarkdown(text) ?? '';
-      const [now, was] = [/\{(?:\+\+|--|~~)/.test(own) ? figureImageRun(own, 'fig-x')?.figure?.captionRuns ?? [] : runs, runs].map(all => captionTextShape(all.flatMap(run => exportedCaptionPieces(run, true))));
-      return now === was;
+    // And has each change, an equation's too, by who made it, as far as
+    // import's own form of it, `own`, tells
+    const isCredited = (was: MdRun[]) => {
+      const own = captionMarkdown(text) ?? '', now = /\{(?:\+\+|--|~~)/.test(own) ? figureImageRun(own, 'fig-x')?.figure?.captionRuns : undefined;
+      const withCredits = (runs: MdRun[]) => captionTextShape(runs.flatMap(run => exportedCaptionPieces(run, true)));
+      return !now || !readsBack(now, text) || withCredits(now) === withCredits(was);
     };
     if (written !== undefined && !text.commentIds?.size && writtenRun?.figure && readsBack(writtenRun.figure.captionRuns, text) && isCredited(writtenRun.figure.captionRuns)) {
       figures.push({ candidate, image, text, caption: written, readAlt: '' });
