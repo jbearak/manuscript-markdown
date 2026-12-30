@@ -48,9 +48,9 @@ const wrapped = fc.tuple(word, fc.array(fc.oneof({ weight: 3, arbitrary: inline 
 const plain = fc.tuple(word, fc.array(fc.oneof({ weight: 5, arbitrary: words }, emphasis, code, math), { maxLength: 3 })).map(([first, rest]) => [first, ...rest].join(' '));
 
 // On one line or two, without what a caption takes in another form: a comment
-// goes by ID, and a line break, a note, a hidden comment or a highlight in
-// braces as text, nor a ] alone, which ends an image's text
-const caption = fc.tuple(sentence, fc.option(sentence, { nil: undefined, freq: 4 })).map(([first, more]) => first + (more === undefined ? '' : '\n' + more)).filter(text => !/\{==|\{>>|\{#\d|<br>|<!--|\[\^|!\\?\[|\\\[|&nbsp;.?$/m.test(text));
+// goes by ID, and a line break, a note or a hidden comment as text, nor a ]
+// alone, which ends an image's text
+const caption = fc.tuple(sentence, fc.option(sentence, { nil: undefined, freq: 4 })).map(([first, more]) => first + (more === undefined ? '' : '\n' + more)).filter(text => !/\{>>|\{#\d|<br>|<!--|\[\^|!\\?\[|\\\[|&nbsp;.?$/m.test(text));
 
 /** Text on some lines, each after `indent` */
 const lines = (text: fc.Arbitrary<string>, indent = ''): fc.Arbitrary<string> =>

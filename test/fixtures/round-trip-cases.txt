@@ -329,6 +329,12 @@ See [@fig-x] and @fig-x.\n\n![Cap](a.png){#fig-x}
 ![A [link](https://e.com/a) to\nmore {++of [it](https://e.com/b)++}](a.png){#fig-a}
 | a |\n|---|\n| 1 |\n\n: See <https://e.com/c>, [ref] and __b__ {#tbl-a}\n\n[ref]: https://e.com/r
 ![See <https://e.com/c>, [ref] and __b__](a.png){#fig-a}\n\n[ref]: https://e.com/r
+| a |\n|---|\n| 1 |\n\n: A {==*b* c==}, ==d=={green} and $p{==q==}$ {#tbl-a}
+![A {==*b* c==}, ==d=={green} and $p{==q==}$](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: A [link $a$](https://e.com/a) {++{==b==} [$c$ d](https://e.com/b)++} {#tbl-a}
+![A [link $a$](https://e.com/a) {++{==b==} [$c$ d](https://e.com/b)++}](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: Rates by year.\n\\* {#tbl-a}
+![Rates by year.\n==](a.png){#fig-a}
 See [@fig-x; @fig-y] and [-@fig-x].\n\n![Cap](a.png){#fig-x}\n\n![Cap](a.png){#fig-y}
 ## Methods {#sec-methods}
 # Intro {#intro}

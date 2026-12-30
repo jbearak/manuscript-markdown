@@ -1183,6 +1183,12 @@ function formsOf(texts: readonly string[]): BlockLayout {
   const characters = writtenCharacters(texts), code = codeForms(texts, inlineCodeMarkdown), highlights = bracedHighlights(texts), substitutions = emphasizedSubstitutions(texts), links = commentedSpans(texts, 'link'), commentedHighlights = commentedSpans(texts, 'highlight');
   return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {}, ...substitutions ? { substitutions } : {}, ...links ? { links } : {}, ...commentedHighlights ? { commentedHighlights } : {} };
 }
+/** How a paragraph's text is written, its emphasis too, where most of the
+ *  paper's is as `usual` says */
+export function textForms(text: string, usual: UsualEmphasis | undefined): BlockLayout {
+  const emphasis = emphasisForms([text], usual);
+  return { ...formsOf([text]), ...emphasis ? { emphasis } : {} };
+}
 
 /** Lines before a quote that are its own, of > alone, before its text */
 const QUOTE_START = /^(?:[ \t]*\n)*(?:[ \t]*>[ \t>]*\n)+$/;

@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join, resolve } from 'path';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { renderWithPlugin } from './test-helpers';
@@ -60,6 +60,20 @@ describe('a change tracked in Word in a caption', () => {
     expect((await convertDocx(docx)).markdown).toBe(markdown);
   });
 
+  test('keeps how the paper writes the rest of the caption', async () => {
+    const paper = '![Rates _by_ __region__ &mdash; and\nyear `` a `` [x][ref]](a.png){#fig-a}\n\n[ref]: https://e.com/a\n';
+    const { markdown } = await edited(replaced('Rates ', deleted('Rates') + added('Counts') + run(' ')), paper);
+    expect(markdown).toBe(paper.replace('Rates', '{~~Rates~>Counts~~}'));
+  });
+
+  test('keeps who made each change, in a diagram\'s caption too', async () => {
+    const fence = '`'.repeat(3), diagram = fence + 'mermaid\n%%| label: fig-a\n%%| fig-cap: \'Rates by {++age group++}{@Ann}\'\nflowchart LR\n  a --> b\n' + fence + '\n';
+    for (const paper of [diagram, '![Rates by {++age group++}{@Ann}](a.png){#fig-a}\n']) {
+      const { markdown } = await edited(xml => xml.replace(/(<w:ins [^>]*><w:r><w:t)>age group<\/w:t><\/w:r><\/w:ins>/, (_all, start) => start + ' xml:space="preserve">age </w:t></w:r></w:ins>' + added('group').replace(/ w:date="[^"]*"/, '')), paper);
+      expect(markdown).toBe(paper.replace('{++age group++}{@Ann}', '{++age ++}{@Ann}{++group++}{@Bo}'));
+    }
+  });
+
   test('a citation deleted with its caption\'s text is the text it showed, as anywhere', async () => {
     const { markdown } = await edited(xml => {
       const caption = captionWith(xml, 'Rates by region'), at = caption.lastIndexOf('<w:r>', caption.indexOf('Rates by region'));
@@ -86,6 +100,26 @@ describe('a change tracked in Word in a caption', () => {
   });
 });
 
+test('a paragraph added after a picture whose caption is above it is that paragraph\'s change', async () => {
+  const paper = '---\nfig-cap-location: top\n---\n\n![A](a.png){#fig-a}\n\nMore on @fig-a.\n';
+  const { markdown } = await edited(xml => xml.replace(/<w:p [^>]*>(?:(?!<\/w:p>).)*<w:drawing>.*?<\/w:p>/s, picture => (picture.includes('<w:pPr>') ? picture.replace('</w:pPr>', ADDED_MARK + '</w:pPr>') : picture.replace('>', '><w:pPr>' + ADDED_MARK + '</w:pPr>')) + paragraph(added('New one.'))), paper);
+  expect(markdown).toBe(paper.replace('More', '{++New one.++}\n\nMore'));
+});
+
+test('a caption in a section keeps a link from the section\'s folder as it was', async () => {
+  const section = '![S [l](data.csv "T") one\nwrapped, [r] and _two_](a.png){#fig-s}\n\n| a |\n|---|\n| b |\n\n: S [l](data.csv) _one_\nwrapped {#tbl-s}\n\n[r]: other.csv\n';
+  mkdirSync(join(dir, 'parts'));
+  writeFileSync(join(dir, 'parts', 'one.md'), section);
+  writeFileSync(join(dir, 'parts', 'a.png'), readFileSync(join(dir, 'a.png')));
+  const embedResolver = { resolveRelative: (from: string, path: string) => resolve(dirname(from), path), readFile: (path: string) => existsSync(path) ? new Uint8Array(readFileSync(path)) : null };
+  const { docx } = await convertMdToDocx('Intro.\n\n<!-- include: parts/one.md -->\n\nEnd.\n', { documentPath: join(dir, 'paper.md'), sourceDir: dir, embedResolver });
+  const zip = await JSZip.loadAsync(docx), xml = await documentOf(docx);
+  expect(captionWith(xml, 'S ')).toContain('SEQ Figure');
+  expect([...(await convertDocx(docx)).markdownFiles!].map(([, text]) => text)).toEqual([section]);
+  zip.file('word/document.xml', xml.replace(run('S '), run('The ')));
+  expect([...(await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdownFiles!].map(([, text]) => text)).toEqual([section.replace('![S ', '![The ')]);
+});
+
 describe('a caption import can\'t read as one', () => {
   const texts = PAPER.replace('![Rates by region [@smith2020].](a.png){#fig-rates}', '![Rates by region.](a.png)\n\n{++Figure ++}1: Rates by region [@smith2020].')
     .replace('![Rates by age.](b.png){#fig-age}', '![Rates by age.](b.png)\n\nFigure 2: Rates by age.').replace('@fig-age', 'Figure 2');
@@ -96,9 +130,9 @@ describe('a caption import can\'t read as one', () => {
   });
 
   test('stays deleted, and its image keeps its size', async () => {
-    const paper = '![A](a.png){#fig-a width=2in fig-alt="A \\"map\\""}\n\n![B](b.png){#fig-b}\n';
+    const paper = '![A](a.png){#fig-a .wide width=2in fig-alt="A \\"map\\""}\n\n![B](b.png){#fig-b}\n';
     const { markdown } = await edited(xml => xml.replace(captionWith(xml, '>A<'), ''), paper);
-    expect(markdown).toBe('![A "map"](a.png){width=2in}\n\n![B](b.png){#fig-b}\n');
+    expect(markdown).toBe('![A "map"](a.png){.wide width=2in}\n\n![B](b.png){#fig-b}\n');
   });
 
   test('and an image export gave no caption keeps its label', async () => {

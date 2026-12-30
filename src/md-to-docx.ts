@@ -2818,78 +2818,46 @@ function withKeepNext(paragraphXml: string): string {
   return start + '<w:pPr>' + orderPPr(rest.slice('<w:pPr>'.length, end) + '<w:keepNext/>') + rest.slice(end);
 }
 
-/** The texts of `run`, a tracked change: its own, or a substitution's old
- *  one and its new one */
-const CHANGE_SIDES = ['innerRuns', 'oldRuns', 'newRuns'] as const;
-const isTrackedChange = ({ type }: MdRun): boolean => type === 'critic_add' || type === 'critic_del' || type === 'critic_sub';
+/** The texts of `run`, a tracked change or a highlight in braces: its own,
+ *  or a substitution's old one and its new one */
+const RUN_TEXTS = ['innerRuns', 'oldRuns', 'newRuns'] as const;
+const holdsRuns = ({ type }: MdRun): boolean => type === 'critic_add' || type === 'critic_del' || type === 'critic_sub' || type === 'critic_highlight';
 
 /** What import reads back in a caption: formatted text, links, values,
- *  citations, inline equations, comments and tracked changes of these. */
-function captionKeeps(run: MdRun, next?: MdRun): boolean {
-  if (isTrackedChange(run)) return CHANGE_SIDES.every(side => run[side]?.every((inner, k, all) => captionKeeps(inner, all[k + 1])) ?? true);
+ *  citations, inline equations, comments, highlights and tracked changes. */
+function captionKeeps(run: MdRun): boolean {
+  if (holdsRuns(run)) return RUN_TEXTS.every(side => run[side]?.every(captionKeeps) ?? true);
   // A range's marker, but not a label no image took, and a comment's text
   if (run.type === 'comment_range_start' || run.type === 'comment_range_end') return !run.commentId?.startsWith('#');
   if (run.type === 'comment_body_with_id' || run.type === 'critic_comment') return true;
-  if (run.type === 'critic_highlight') return next?.type === 'critic_comment' && !!run.innerRuns?.every((inner, k, all) => captionKeeps(inner, all[k + 1]));
-  // Not an equation with a highlight or a comment in it, a paragraph break
-  // in a tracked change, nor a cross-reference, whose field import reads in
-  // no caption
+  // Not a paragraph break in a tracked change, nor a cross-reference, whose
+  // field import reads in no caption
   return run.type === 'text' && (!run.crossRef || run.crossRef.form === 'literal') || run.type === 'citation'
-    || run.type === 'softbreak' && !run.criticParagraphBreak || run.type === 'math' && !run.display && !run.mathParts?.some(part => part.type === 'highlight' || part.type === 'comment');
+    || run.type === 'softbreak' && !run.criticParagraphBreak || run.type === 'math' && !run.display;
 }
 
-/** The warnings of the values in `runs`, which Word gets as their Markdown,
- *  as of a value it gets as a field, an unknown option's too, which
- *  value-strict stops at */
-function warnOfValuesAsMarkdown(runs: MdRun[] | undefined, state: DocxGenState): void {
-  for (const { value, ...run } of runs ?? []) {
-    for (const side of CHANGE_SIDES) warnOfValuesAsMarkdown(run[side], state);
-    if (!value) continue;
-    const { src, problem } = value;
-    const result = problem ? undefined : resolveValue(state.values, value.key, value.options, value.shortcode);
-    if (result?.unread) (state.unreadValues ??= []).push(result.unread);
-    const warned = state.valueWarnings ??= new Set();
-    for (const warning of result?.warnings ?? [src + ': ' + problem]) {
-      if (warned.has(warning)) continue;
-      warned.add(warning);
-      state.warnings.push(warning);
-      (state.valueProblems ??= []).push(warning);
-    }
-  }
+/** `run` with `change` made to each of its texts */
+function withTexts(run: MdRun, change: (runs: MdRun[]) => MdRun[]): MdRun {
+  const changed = { ...run };
+  for (const side of RUN_TEXTS) if (run[side]) changed[side] = change(run[side]);
+  return changed;
 }
 
 /** A caption's runs with those it can't hold as their Markdown, in a
  *  tracked change too, or the same runs where it holds all of them */
 function captionRunsKept(runs: MdRun[], state: DocxGenState): MdRun[] {
-  if (runs.every((run, k) => captionKeeps(run, runs[k + 1]))) return runs;
-  return runs.map((run, k) => {
-    if (captionKeeps(run, runs[k + 1])) return run;
-    if (!isTrackedChange(run)) {
-      warnOfValuesAsMarkdown(run.innerRuns, state);
-      return { type: 'text', text: captionFallbackText(run, state) };
-    }
-    const kept = { ...run };
-    for (const side of CHANGE_SIDES) if (run[side]) kept[side] = captionRunsKept(run[side], state);
-    return kept;
-  });
+  return runs.every(captionKeeps) ? runs : runs.map(run => captionKeeps(run) ? run
+    : holdsRuns(run) ? withTexts(run, inner => captionRunsKept(inner, state)) : { type: 'text', text: captionFallbackText(run, state) });
 }
 
-/** The citations of a caption's runs that Word gets as fields or as deleted
- *  text, in the changes and the commented text they're in */
-function captionCitations(runs: MdRun[]): MdRun[] {
-  return runs.flatMap((run, k) => {
-    if (run.type === 'citation' || run.type === 'critic_highlight' && captionKeeps(run, runs[k + 1])) return [run];
-    if (!isTrackedChange(run)) return [];
-    const cited = { ...run };
-    for (const side of CHANGE_SIDES) if (run[side]) cited[side] = captionCitations(run[side]);
-    return [cited];
-  });
-}
+/** The citations of a caption's runs, in the changes and highlights they're in */
+const captionCitations = (runs: MdRun[]): MdRun[] =>
+  runs.flatMap(run => run.type === 'citation' ? [run] : holdsRuns(run) ? [withTexts(run, captionCitations)] : []);
 
 /** Whether a caption's runs have text Word shows after its number, in a
  *  tracked change too (see isCaptionText) */
-const captionRunsHaveText = (runs: MdRun[]): boolean => runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'critic_highlight'
-  || run.type === 'text' && (run.value || isCaptionText(run.text)) || isTrackedChange(run) && CHANGE_SIDES.some(side => captionRunsHaveText(run[side] ?? [])));
+const captionRunsHaveText = (runs: MdRun[]): boolean => runs.some(run => run.type === 'citation' || run.type === 'math'
+  || run.type === 'text' && (run.value || isCaptionText(run.text)) || holdsRuns(run) && RUN_TEXTS.some(side => captionRunsHaveText(run[side] ?? [])));
 
 /** An equation's Markdown, with the CriticMarkup in it */
 function mathMarkdown(run: MdRun): string {
@@ -2907,15 +2875,13 @@ function mathMarkdown(run: MdRun): string {
 }
 
 /** A run a caption can't hold, as text: its Markdown, which holds all of
- *  it, as `[^n]` for a note's reference and `$x{==y==}$` for an equation
- *  with a highlight in it, and a space for a line break */
+ *  it, as `[^n]` for a note's reference, and a space for a line break */
 function captionFallbackText(run: MdRun, state: DocxGenState): string {
   switch (run.type) {
     case 'hardbreak': return ' ';
     // The first of a paragraph break's two, whose other is its space
     case 'softbreak': return '';
     case 'footnote_ref': return '[^' + (run.footnoteLabel ?? '') + ']';
-    case 'critic_highlight': return '{==' + run.text + '==}';
     case 'math': return mathMarkdown(run);
     // A label no image took, whose ID is # and the label (see commentRangeRule)
     case 'comment_range_start': return '{' + run.commentId + '}';
@@ -4044,7 +4010,7 @@ function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles'
     const figure = image?.figure;
     if (token.tableCaption) yield [token, token.tableCaption];
     // Reading a picture gives it its name in the file, so only to tell whether a comment is written
-    else if (figure?.captionRuns.some(run => run.type.includes('comment') || CHANGE_SIDES.some(side => run[side])) && state.hasDrawing?.(image!) !== false) yield [token, { get runs() { return figure.captionRuns; }, set runs(runs) { figure.captionRuns = runs; } }];
+    else if (figure?.captionRuns.some(run => run.type.includes('comment') || RUN_TEXTS.some(side => run[side])) && state.hasDrawing?.(image!) !== false) yield [token, { get runs() { return figure.captionRuns; }, set runs(runs) { figure.captionRuns = runs; } }];
   }
 }
 

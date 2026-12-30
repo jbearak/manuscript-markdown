@@ -2607,7 +2607,7 @@ function citationsRule(state: StateCore): void {
       else if (child.type === 'manuscript_figcaption_close') inCaption = false;
       else if (DELETED_OPEN.has(child.type)) literal++;
       else if (DELETED_CLOSE.has(child.type)) literal = Math.max(0, literal - 1);
-      else if (inCaption && /^manuscript_markdown_(highlight|comment)_(open|close)$/.test(child.type)) {
+      else if (inCaption && /^manuscript_markdown_comment_(open|close)$/.test(child.type)) {
         literal = Math.max(0, literal + child.nesting);
       } else if (literal || child.type === 'image') continue;
       else if (child.type === 'manuscript_citation' && child.meta?.manuscriptCitation) {

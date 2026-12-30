@@ -259,16 +259,18 @@ describe('exporting a figure', () => {
   it('writes as its Markdown each part of a caption Word\'s caption can\'t hold, and warns', async () => {
     const { body, warnings } = await exported('![A *b* [@key, p. 3] {++ins++} {--del--} {~~old~>new~~} {==hl==} [^n] x\\\ny](map.png){#fig-x}\n\n[^n]: Note.\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;
-    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A b [@key, p. 3] ins del oldnew {==hl==} [^n] x y');
+    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A b [@key, p. 3] ins del oldnew hl [^n] x y');
     // Its formatting, where it has some, stays
     expect(captionParagraph).toContain('<w:r><w:rPr><w:i/></w:rPr><w:t>b</w:t></w:r>');
     expect(warnings).toContain('The caption of figure {#fig-x} has a cross-reference, a note, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   });
 
-  it('writes an equation\'s highlight in a caption as its Markdown', async () => {
-    const { body } = await exported('![A $p{==q==}$](map.png){#fig-a}\n');
+  it('tracks a change in an equation in a caption, and highlights what is highlighted', async () => {
+    const { body, warnings } = await exported('![A $x{++y++}$ $p{==q==}$ {==hl==}](map.png){#fig-a}\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;
-    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A $p{==q==}$');
+    expect(captionParagraph.match(/<w:ins /g)).toHaveLength(1);
+    expect(captionParagraph.match(/<w:highlight /g)).toHaveLength(2);
+    expect(warnings).toEqual([]);
   });
 
   it('adds no Caption style to a document with no figure, and keeps where its figures\' captions go', async () => {

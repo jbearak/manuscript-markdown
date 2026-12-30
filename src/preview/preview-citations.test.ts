@@ -379,6 +379,15 @@ describe('preview citations', () => {
     expect(word.entries).toHaveLength(2);
   });
 
+  test('a caption cites in highlighted text too, with a comment on it or none', async () => {
+    const markdown = '---\ncsl: ieee\n---\n\n| a |\n|---|\n| 1 |\n\n: {==[@doe2019]==} {=={++[@smith2020]++}==}{>>Why?<<} {#tbl-x}\n\nText [@lee2021].\n';
+    const html = render(markdown), word = await wordParts(markdown);
+    expect(shownText(html)).toContain('Table 1: [1] [2]');
+    expect(shownText(html)).toContain('Text [3].');
+    expect(word.paragraphs).toContain('Table 1: [1] [2]');
+    expect(previewParts(html).entries).toEqual(word.entries);
+  });
+
   test('a native Mermaid caption registers its citation before prose', async () => {
     const markdown = [
       '---\ncsl: ieee\n---',
