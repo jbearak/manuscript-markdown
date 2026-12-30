@@ -2928,8 +2928,9 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
     warnOfWord(state, 'The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
   const hasText = captionRunsHaveText(runs);
-  // A comment on the label of one with no text
-  if (!hasText) runs = runs.filter(run => run.type.includes('comment'));
+  // A comment on the label of one with no text, in a change or a highlight too
+  const commentsIn = (some: MdRun[]): MdRun[] => some.flatMap(run => run.type.includes('comment') ? [run] : RUN_TEXTS.flatMap(side => commentsIn(run[side] ?? [])));
+  if (!hasText) runs = commentsIn(runs);
   const separator = captionSeparator(titleDelim, hasText);
   const id = state.nextBookmarkId++;
   const style = kind === 'figure' ? state.captions.figCapStyle : state.captions.tblCapStyle;

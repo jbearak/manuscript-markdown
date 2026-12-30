@@ -218,6 +218,11 @@ describe('an edit in Word changes only what was edited', () => {
         .replace(/<w:r><w:t[^>]*>, y <\/w:t><\/w:r>/, () => deleted + '<w:r><w:t xml:space="preserve"> y </w:t></w:r>'))))
         .toBe('See [' + address + '](' + address + '){--,--}{@Bo} y {++a++}{@Ann}.\n');
     }
+    // Before a change that ends past another address
+    const paper = await toWord('See [here](https://e.com/b)[there](https://e.com) {++a++}{@Ann}.\n');
+    expect(await back(await edited(paper, xml => xml.replace(/<w:bookmark(?:Start|End) [^>]*>/g, '').replace('>here<', '>https://e.com/b<').replace('>there<', '>https://e.com<')
+      .replace(/<w:hyperlink (?:(?!<w:hyperlink ).)*https:\/\/e\.com<.*?<\/w:hyperlink>/s, link => '<w:ins w:id="901" w:author="Bo">' + link + '</w:ins>'))))
+      .toBe('See [https://e.com/b](https://e.com/b){++https://e.com++}{@Bo} {++a++}{@Ann}.\n');
   });
 
   it('text added with changes tracked, before emphasis in other forms', async () => {

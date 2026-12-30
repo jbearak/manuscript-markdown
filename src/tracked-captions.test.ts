@@ -114,8 +114,11 @@ describe('a change tracked in Word in a caption', () => {
     }
     const equation = diagram.replace(' by {++age group++}{@Ann}', ' $x{++y++}{@Ann}$');
     expect((await edited(xml => xml.replace('w:author="Ann"', 'w:author="Bo"'), equation)).markdown).toBe(equation.replace('@Ann', '@Bo'));
+    // And a highlight someone puts on one
+    const highlighted = await edited(xml => xml.replace(/(<m:r>(?:<m:rPr>.*?<\/m:rPr>)?)(?:<w:rPr>.*?<\/w:rPr>)?/s, '$1<w:rPr><w:highlight w:val="yellow"/></w:rPr>'), diagram.replace(' by {++age group++}{@Ann}', ' $x$ __by__'));
+    expect(highlighted.markdown).toContain("fig-cap: 'Rates ==$x$== **by**'");
     // And how the paper writes the rest, where nobody changed it
-    for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++}==} [@smith2020;@doe2021]', '{~~a~>b~~} ~~$2$~~$3$', '[l][r] {++n++}']) {
+    for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++} ==}[@smith2020;@doe2021]', '{==a $x$ ==}{==[@smith2020]==}', '{~~a~>b~~} ~~$2$~~$3$', '[l][r] {++n++}']) {
       const paper = diagram.replace('Rates by {++age group++}{@Ann}', caption) + (caption.includes('[r]') ? '\n[r]: https://e.com/a\n' : '');
       expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
     }
@@ -210,6 +213,11 @@ describe('a caption with CriticMarkup', () => {
     const { docx, warnings } = await toWord('![A {++b[^n]\n\nc++}](a.png){#fig-a}\n\nText.[^n]\n\n[^n]: Note.\n');
     expect(captionWith(await documentOf(docx), 'A ').match(/<w:ins .*<\/w:ins>/s)![0].replace(/<[^>]+>/g, '')).toBe('b[^n] c');
     expect(warnings).toEqual(['The caption of figure {#fig-a} has a cross-reference, a note, a line break or an image, which Word gets as its Markdown, as text, in its caption.']);
+  });
+
+  test('with only a comment in a change has the comment', async () => {
+    const { docx } = await toWord('![{++ {>>Why?<<}++}](a.png){#fig-a}\n');
+    expect(captionWith(await documentOf(docx), 'Figure')).toContain('<w:commentReference ');
   });
 
   test('and alt text taken from the caption stays so after a change is accepted', async () => {
