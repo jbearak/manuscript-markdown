@@ -547,16 +547,18 @@ function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNo
 }
 
 // A copy's name: "%1 Copy 1" of the mark's, or as the language of LibreOffice
-// has it, "%1 Kopie 1" or "Copia %1 1", with each space a _, and cut where it's
-// longer than 40 characters
-const COPY = /^(?:[^_].*_)?(_Md(?:Note\d+|LinkText(?:Place)?\d+|(?:Added|Deleted)_[a-z\d]+_\d+|[A-Za-z]+\d*_\d+))(?:_(.*))?$/;
+// has it, "%1 Kopie 1" or "Copia de %1 1", with each space a _, and cut where
+// it's longer than 40 characters
+const COPY = /^([^_].*_)?(_Md(?:Note\d+|LinkText(?:Place)?\d+|(?:Added|Deleted)_[a-z\d]+_\d+|[A-Za-z]+\d*_\d+))(?:_(.*))?$/;
 /** The name of a mark of ours as export wrote it, which LibreOffice adds
  *  _Copy_1 to in every note but the first, and in a copy someone pastes */
-export const asExported = (name: string): string => COPY.exec(name)?.[1] ?? name;
-/** How many times it added that, once more where the last is cut */
+export const asExported = (name: string): string => COPY.exec(name)?.[2] ?? name;
+/** How many times it added that, by the words before the name, or else by the
+ *  numbers after it, and once more where the last of those is cut */
 export function copiesOf(name: string): number {
-  const added = COPY.exec(name)?.[2];
-  return added === undefined ? 0 : (added.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0) + (/(?:^|_)\d+$/.test(added) ? 0 : 1);
+  const [, before, , after] = COPY.exec(name) ?? [];
+  if (before) return before.split('_').filter((word, _k, [first]) => word === first).length;
+  return after === undefined ? 0 : (after.match(/(?:^|_)\d+(?=_|$)/g)?.length ?? 0) + (/(?:^|_)\d+$/.test(after) ? 0 : 1);
 }
 
 // How it writes an accent export writes otherwise

@@ -48,8 +48,9 @@ LibreOffice rewrites much of a Word file when it saves one, even with no edits: 
 Some things it loses for good:
 
 - **Comments in notes**: LibreOffice can't open a Word file with a comment in a footnote or an endnote. Move the comment to the text before you send the file.
-- **Notes after the first**: a table that ends one comes back without its label. LibreOffice in Italian, Catalan, Galician or Slovenian also loses how the paper wrote some of what's in them, as the spaces in `$x  +  y$` or the label in `[a link][label]`, once someone has opened and saved the file there several times.
-- **Copied notes**: a copy of a note that someone pastes right before the note itself takes its label, once someone has opened and saved the file there several times.
+- **Notes after the first**: a table that ends one comes back without its label.
+- **Notes after the first, in some languages**: LibreOffice renames the bookmarks in these notes each time it opens a file. In Italian, Catalan, Galician, Occitan and Slovenian, the names no longer say what they did once someone has opened and saved the file several times, and in Greek once they have at all. Import then can't tell how the paper wrote some of what's in the notes, as the spaces in `$x  +  y$` or the label in `[a link][label]`, or, where someone also added, copied or moved a note, which note is which.
+- **Copied notes**: a copy of a note that someone pastes right before the note itself can take its label, and what refers to it, once someone has opened and saved the file there several times.
 - **Comments that end in or right before a deletion**: when LibreOffice opens a file it saved before, it shows all the text of such a comment as deleted, and saves it so.
 - **A rule or a display equation right before a change of page orientation**: when LibreOffice opens a file it saved before, it drops the rule, and joins the equation to the paragraph after it.
 - **Paragraphs that start with a comment on nothing**: it drops the bookmark that says how many blank lines are above one, so it comes back with one.
