@@ -2534,6 +2534,18 @@ function tableCaptionTokens(content: string, children: Token[]): CaptionLabel & 
   return { label: source.label, number: source.number, children: caption };
 }
 
+/** A caption's inline tokens, `children`, without the text its tracked
+ *  changes add, or its comments', which its image's alt text leaves out as
+ *  export's does (see beforeChanges in md-to-docx-parse.ts) */
+function beforeChanges(children: Token[]): Token[] {
+  let hidden = 0;
+  return children.filter(({ type, nesting }) => {
+    const isEdge = /^manuscript_markdown_(?:addition|substitution_new|comment)_(?:open|close)$/.test(type);
+    if (isEdge) hidden = Math.max(0, hidden + nesting);
+    return !isEdge && hidden === 0;
+  });
+}
+
 // Where a citation is text in Word, not a field: in what's deleted, which
 // export writes as deleted text, as written
 const DELETED_OPEN = new Set(['manuscript_markdown_deletion_open', 'manuscript_markdown_substitution_old_open']);
@@ -2595,7 +2607,7 @@ function citationsRule(state: StateCore): void {
       else if (child.type === 'manuscript_figcaption_close') inCaption = false;
       else if (DELETED_OPEN.has(child.type)) literal++;
       else if (DELETED_CLOSE.has(child.type)) literal = Math.max(0, literal - 1);
-      else if (inCaption && /^manuscript_markdown_(addition|substitution_new|highlight|comment)_(open|close)$/.test(child.type)) {
+      else if (inCaption && /^manuscript_markdown_(highlight|comment)_(open|close)$/.test(child.type)) {
         literal = Math.max(0, literal + child.nesting);
       } else if (literal || child.type === 'image') continue;
       else if (child.type === 'manuscript_citation' && child.meta?.manuscriptCitation) {
@@ -2822,7 +2834,9 @@ function captionsRule(state: StateCore): void {
     tokens[i + 2].tag = 'figure';
     token.attrSet('id', figure.label);
     token.attrJoin('class', 'manuscript-markdown-figure');
-    const alt = attributeValue(figure.block, 'fig-alt') ?? citedFigureAlt(image.children ?? []);
+    // As Word's, the caption as it was before its tracked changes
+    image.children = beforeChanges(children);
+    const alt = attributeValue(figure.block, 'fig-alt') ?? citedFigureAlt(image.children);
     if (alt !== undefined) {
       const text = new state.Token('text', '', 0);
       text.content = alt;

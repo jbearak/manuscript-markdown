@@ -666,12 +666,12 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
 }
 
 /** Writes a block's text, in turn, with its characters, emphasis and code as
- *  the paper has them */
-export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'links' | 'commentedHighlights' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
+ *  the paper has them, and so its links, unless it `hasOwnLinks` */
+export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'links' | 'commentedHighlights' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean, hasOwnLinks = false): (markdown: string, ends?: boolean) => string {
   // A table's rule the paper has in an item's or a quote's text, on a line
   // outside it, is text there
   const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions), links = spanWriter(layout?.links, 'link'), commentedHighlights = spanWriter(layout?.commentedHighlights, 'highlight');
-  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(commentedHighlights(links(code(withoutLinksByText(markdown))))))), ends)));
+  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(commentedHighlights(links(code(hasOwnLinks ? markdown : withoutLinksByText(markdown))))))), ends)));
 }
 
 /** `write` for a paragraph's text, which starts with what it's first given */

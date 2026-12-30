@@ -158,9 +158,9 @@ describe('exporting a table\'s caption', () => {
   it('writes as its Markdown each part of a caption Word\'s caption can\'t hold, and warns', async () => {
     const { body, warnings } = await exported('| a |\n|---|\n| 1 |\n\n: A *b* [^n] {++d++} {#tbl-x}\n\n[^n]: Note.\n');
     const captionParagraph = blocks(body).find(p => p.includes('Caption'))!;
-    expect(shown(captionParagraph)).toBe('Table 1: A b [^n] {++d++}');
+    expect(shown(captionParagraph)).toBe('Table 1: A b [^n] d');
     expect(captionParagraph).toContain('<w:r><w:rPr><w:i/></w:rPr><w:t>b</w:t></w:r>');
-    expect(warnings).toContain('The caption of table {#tbl-x} has a cross-reference, a note, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    expect(warnings).toContain('The caption of table {#tbl-x} has a cross-reference, a note, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   });
 
   it('gives no caption to a paragraph that isn\'t right after a table at the top level, and warns', async () => {
@@ -252,7 +252,7 @@ describe('importing Word\'s table captions', () => {
   const unread: [string, string][] = [
     ['separators that differ', caption(1, 'A', { sep: '. ' }) + table('a') + caption(2, 'B') + table('b')],
     ['a paragraph between it and its table', caption(1, 'Gap') + '<w:p/>' + table('a') + para('After.')],
-    ['a tracked change', caption(1, '', { sep: ': ', after: '<w:ins w:id="5" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t>New</w:t></w:r></w:ins>' }) + table('a')],
+    ['a tracked change of its delimiter', caption(1, '', { after: '<w:ins w:id="5" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t>: New</w:t></w:r></w:ins>' }) + table('a')],
     ['a field of its series in a table', caption(1, 'Body') + table('a', '1', '<w:p>' + seqField(2) + '</w:p>')],
     ['captions of its series above a table and below a picture', caption(1, 'Above') + table('a') + picture() + caption(2, 'Below')],
     ['captions each between two tables', table('a') + caption(1, 'A') + table('b') + caption(2, 'B') + table('c')],

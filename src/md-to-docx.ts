@@ -2384,7 +2384,8 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   }
   if (run.diagram) return diagramRunXml(run, run.diagram, state);
   const src = run.imageSrc || '';
-  const alt = (run.figure && state.captionedImages.has(run) ? captionAlt(run.figure, state) ?? run.figure.alt : undefined) ?? run.imageAlt ?? '';
+  const captioned = !!run.figure && state.captionedImages.has(run);
+  const alt = (captioned ? captionAlt(run.figure!, state) ?? run.figure!.alt : undefined) ?? run.imageAlt ?? '';
   const syntax = run.imageSyntax || 'md';
   const media = imageMedia(src, state, options);
   if (typeof media === 'string') {
@@ -2459,7 +2460,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   // holds too, as Word writes one
   const linkRId = run.linkRId ?? (run.href ? hyperlinkRelationshipId(run.href, state) : undefined);
   const mark = run.imageWritten === undefined || run.imageDefinition !== undefined && !state.layouts?.definitions.has(run.imageDefinition) ? ''
-    : writtenMark(JSON.stringify([run.imageWritten, cx > 0 ? emuToPixels(cx) : 0, cy > 0 ? emuToPixels(cy) : 0, alt, ...run.imageDefinition === undefined ? [] : [src]]), state);
+    : writtenMark(JSON.stringify([run.imageWritten, cx > 0 ? emuToPixels(cx) : 0, cy > 0 ? emuToPixels(cy) : 0, alt, ...run.imageDefinition !== undefined ? [src] : captioned ? [''] : [], ...captioned ? [1] : []]), state);
   return mark + '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
     + '<wp:extent cx="' + cx + '" cy="' + cy + '"/>'
     + '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
@@ -2817,19 +2818,78 @@ function withKeepNext(paragraphXml: string): string {
   return start + '<w:pPr>' + orderPPr(rest.slice('<w:pPr>'.length, end) + '<w:keepNext/>') + rest.slice(end);
 }
 
+/** The texts of `run`, a tracked change: its own, or a substitution's old
+ *  one and its new one */
+const CHANGE_SIDES = ['innerRuns', 'oldRuns', 'newRuns'] as const;
+const isTrackedChange = ({ type }: MdRun): boolean => type === 'critic_add' || type === 'critic_del' || type === 'critic_sub';
+
 /** What import reads back in a caption: formatted text, links, values,
- *  citations, inline equations and comments. */
+ *  citations, inline equations, comments and tracked changes of these. */
 function captionKeeps(run: MdRun, next?: MdRun): boolean {
+  if (isTrackedChange(run)) return CHANGE_SIDES.every(side => run[side]?.every((inner, k, all) => captionKeeps(inner, all[k + 1])) ?? true);
   // A range's marker, but not a label no image took, and a comment's text
   if (run.type === 'comment_range_start' || run.type === 'comment_range_end') return !run.commentId?.startsWith('#');
   if (run.type === 'comment_body_with_id' || run.type === 'critic_comment') return true;
   if (run.type === 'critic_highlight') return next?.type === 'critic_comment' && !!run.innerRuns?.every((inner, k, all) => captionKeeps(inner, all[k + 1]));
-  // An equation with CriticMarkup in it, which Word gets as a tracked change
-  // or a comment in it, not, nor a cross-reference, whose field import
-  // reads in no caption
+  // Not an equation with a highlight or a comment in it, a paragraph break
+  // in a tracked change, nor a cross-reference, whose field import reads in
+  // no caption
   return run.type === 'text' && (!run.crossRef || run.crossRef.form === 'literal') || run.type === 'citation'
-    || run.type === 'softbreak' || run.type === 'math' && !run.display && !run.mathParts;
+    || run.type === 'softbreak' && !run.criticParagraphBreak || run.type === 'math' && !run.display && !run.mathParts?.some(part => part.type === 'highlight' || part.type === 'comment');
 }
+
+/** The warnings of the values in `runs`, which Word gets as their Markdown,
+ *  as of a value it gets as a field, an unknown option's too, which
+ *  value-strict stops at */
+function warnOfValuesAsMarkdown(runs: MdRun[] | undefined, state: DocxGenState): void {
+  for (const { value, ...run } of runs ?? []) {
+    for (const side of CHANGE_SIDES) warnOfValuesAsMarkdown(run[side], state);
+    if (!value) continue;
+    const { src, problem } = value;
+    const result = problem ? undefined : resolveValue(state.values, value.key, value.options, value.shortcode);
+    if (result?.unread) (state.unreadValues ??= []).push(result.unread);
+    const warned = state.valueWarnings ??= new Set();
+    for (const warning of result?.warnings ?? [src + ': ' + problem]) {
+      if (warned.has(warning)) continue;
+      warned.add(warning);
+      state.warnings.push(warning);
+      (state.valueProblems ??= []).push(warning);
+    }
+  }
+}
+
+/** A caption's runs with those it can't hold as their Markdown, in a
+ *  tracked change too, or the same runs where it holds all of them */
+function captionRunsKept(runs: MdRun[], state: DocxGenState): MdRun[] {
+  if (runs.every((run, k) => captionKeeps(run, runs[k + 1]))) return runs;
+  return runs.map((run, k) => {
+    if (captionKeeps(run, runs[k + 1])) return run;
+    if (!isTrackedChange(run)) {
+      warnOfValuesAsMarkdown(run.innerRuns, state);
+      return { type: 'text', text: captionFallbackText(run, state) };
+    }
+    const kept = { ...run };
+    for (const side of CHANGE_SIDES) if (run[side]) kept[side] = captionRunsKept(run[side], state);
+    return kept;
+  });
+}
+
+/** The citations of a caption's runs that Word gets as fields or as deleted
+ *  text, in the changes and the commented text they're in */
+function captionCitations(runs: MdRun[]): MdRun[] {
+  return runs.flatMap((run, k) => {
+    if (run.type === 'citation' || run.type === 'critic_highlight' && captionKeeps(run, runs[k + 1])) return [run];
+    if (!isTrackedChange(run)) return [];
+    const cited = { ...run };
+    for (const side of CHANGE_SIDES) if (run[side]) cited[side] = captionCitations(run[side]);
+    return [cited];
+  });
+}
+
+/** Whether a caption's runs have text Word shows after its number, in a
+ *  tracked change too (see isCaptionText) */
+const captionRunsHaveText = (runs: MdRun[]): boolean => runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'critic_highlight'
+  || run.type === 'text' && (run.value || isCaptionText(run.text)) || isTrackedChange(run) && CHANGE_SIDES.some(side => captionRunsHaveText(run[side] ?? [])));
 
 /** An equation's Markdown, with the CriticMarkup in it */
 function mathMarkdown(run: MdRun): string {
@@ -2847,16 +2907,14 @@ function mathMarkdown(run: MdRun): string {
 }
 
 /** A run a caption can't hold, as text: its Markdown, which holds all of
- *  it, as `[^n]` for a note's reference, `{~~old~>new~~}` for a
- *  substitution and `$x{++y++}$` for an equation with CriticMarkup in it,
- *  and a space for a line break */
+ *  it, as `[^n]` for a note's reference and `$x{==y==}$` for an equation
+ *  with a highlight in it, and a space for a line break */
 function captionFallbackText(run: MdRun, state: DocxGenState): string {
   switch (run.type) {
-    case 'hardbreak': case 'softbreak': return ' ';
+    case 'hardbreak': return ' ';
+    // The first of a paragraph break's two, whose other is its space
+    case 'softbreak': return '';
     case 'footnote_ref': return '[^' + (run.footnoteLabel ?? '') + ']';
-    case 'critic_add': return '{++' + run.text + '++}';
-    case 'critic_del': return '{--' + run.text + '--}';
-    case 'critic_sub': return '{~~' + run.text + '~>' + (run.newText ?? '') + '~~}';
     case 'critic_highlight': return '{==' + run.text + '==}';
     case 'math': return mathMarkdown(run);
     // A label no image took, whose ID is # and the label (see commentRangeRule)
@@ -2884,8 +2942,8 @@ function captionFallbackText(run: MdRun, state: DocxGenState): string {
  * MANUSCRIPT_TBL_CAP_LOCATION keep.
  *
  * A caption with what Word's caption would show other than as import reads
- * it back, as a note, a tracked change or a line break, gets each of those as its Markdown, as text (see
- * captionFallbackText), so Word shows all of it.
+ * it back, as a note or a line break, gets each of those as its Markdown, as
+ * text (see captionFallbackText), so Word shows all of it.
  */
 function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionLabel, captionRuns: MdRun[], state: DocxGenState, options: MdToDocxOptions | undefined, bibEntries: Map<string, BibtexEntry> | undefined, citeprocEngine: CiteprocEngine | undefined): string {
   const { titleDelim } = state.captions;
@@ -2899,32 +2957,11 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   const targets = state.captionTargets ??= new Map();
   if (targets.has(label)) (state.labelsCaptioned ??= new Set()).add(label);
   else targets.set(label, { bookmark: name, text });
-  let runs = captionRuns;
-  // A value within a tracked change, written as its Markdown below, whose
-  // problem value-strict stops at as it does a value's outside
-  const nested = (list: MdRun[]): MdRun[] => list.flatMap(run => [...(run.innerRuns ?? []), ...(run.oldRuns ?? []), ...(run.newRuns ?? [])].flatMap(inner => [inner, ...nested([inner])]));
-  for (const run of nested(runs)) {
-    if (!run.value) continue;
-    // Its warnings, as a value's at the top of the caption, an unknown
-    // option's too
-    const { src, problem } = run.value;
-    const result = problem ? undefined : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
-    if (result?.unread) (state.unreadValues ??= []).push(result.unread);
-    const found = result?.warnings ?? [src + ': ' + problem];
-    const warned = state.valueWarnings ??= new Set();
-    for (const warning of found) {
-      if (warned.has(warning)) continue;
-      warned.add(warning);
-      state.warnings.push(warning);
-      (state.valueProblems ??= []).push(warning);
-    }
+  let runs = captionRunsKept(captionRuns, state);
+  if (runs !== captionRuns) {
+    warnOfWord(state, 'The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
-  const keeps = (run: MdRun, k: number, all: MdRun[]) => captionKeeps(run, all[k + 1]);
-  if (!runs.every(keeps)) {
-    runs = runs.map((run, k, all) => keeps(run, k, all) ? run : { type: 'text', text: captionFallbackText(run, state) });
-    warnOfWord(state, 'The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
-  }
-  const hasText = runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'critic_highlight' || run.type === 'text' && (run.value || isCaptionText(run.text)));
+  const hasText = captionRunsHaveText(runs);
   // A comment on the label of one with no text
   if (!hasText) runs = runs.filter(run => run.type.includes('comment'));
   const separator = captionSeparator(titleDelim, hasText);
@@ -4007,7 +4044,7 @@ function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles'
     const figure = image?.figure;
     if (token.tableCaption) yield [token, token.tableCaption];
     // Reading a picture gives it its name in the file, so only to tell whether a comment is written
-    else if (figure?.captionRuns.some(run => run.type.includes('comment') || run.innerRuns) && state.hasDrawing?.(image!) !== false) yield [token, { get runs() { return figure.captionRuns; }, set runs(runs) { figure.captionRuns = runs; } }];
+    else if (figure?.captionRuns.some(run => run.type.includes('comment') || CHANGE_SIDES.some(side => run[side])) && state.hasDrawing?.(image!) !== false) yield [token, { get runs() { return figure.captionRuns; }, set runs(runs) { figure.captionRuns = runs; } }];
   }
 }
 
@@ -5284,8 +5321,8 @@ interface CitationScan {
 }
 
 /** Run groups in reading order. Only a native caption contributes citations,
- *  never an ordinary image's alt text. Notes and tracked changes in captions
- *  become text in captionXml, so don't follow citations inside them. */
+ *  never an ordinary image's alt text. Notes in captions become text in
+ *  captionXml, so don't follow citations inside them. */
 function* citationRuns(tokens: MdToken[], scan: CitationScan = {}): Generator<MdRun[]> {
   const context: Pick<DocxGenState, 'activeCustomStyle' | 'inNoteBody'> = { inNoteBody: !!scan.inNoteBody };
   for (const token of tokens) {
@@ -5296,7 +5333,7 @@ function* citationRuns(tokens: MdToken[], scan: CitationScan = {}): Generator<Md
     yield token.runs;
     const image = figureImageOf(token, context);
     const caption = image?.figure?.captionRuns ?? token.tableCaption?.runs;
-    const citations = caption?.filter((run, k) => run.type === 'citation' || run.type === 'critic_highlight' && captionKeeps(run, caption[k + 1]));
+    const citations = caption && captionCitations(caption);
     const below = token.tableCaption && scan.tblCapLocation === 'bottom';
     if (citations?.length && !below && (!image || scan.hasDrawing?.(image) !== false)) yield citations;
     for (const row of token.rows ?? []) {

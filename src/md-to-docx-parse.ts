@@ -1403,13 +1403,24 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
   return true;
 }
 
-/** The inline tokens `children` without their comments, and with the text a
- *  comment is on, as {==text==}, read as its own tokens */
-function withoutComments(children: ManuscriptToken[]): ManuscriptToken[] {
+/** The inline tokens `children` as they read before their tracked changes
+ *  and without their comments, with the text a comment is on, as {==text==},
+ *  and deleted text read as their own tokens. A figure's alt text takes
+ *  this one of a change's two texts, as what Word has of a caption someone
+ *  changes there stays as it was (see readCaptions in converter.ts). */
+function beforeChanges(children: ManuscriptToken[]): ManuscriptToken[] {
   const isComment = (child: ManuscriptToken | undefined) => child?.criticType === 'critic_comment';
-  return children.flatMap((child, k) => isComment(child) ? []
-    : child.criticType !== 'critic_highlight' || !isComment(children[k + 1]) ? [child]
-      : withoutComments(getCriticInnerMarkdownIt().parseInline(child.content, {}).flatMap(token => token.children ?? [])));
+  const read = (content: string, { references, inLinkText }: ManuscriptToken) =>
+    beforeChanges(getCriticInnerMarkdownIt().parseInline(content, { references: referencesInChange(content, references), inLinkText }).flatMap(token => token.children ?? []));
+  return children.flatMap((child, k) => {
+    if (child.criticMathParts) {
+      const content = child.criticMathParts.map(part => part.type === 'addition' || part.type === 'comment' ? '' : part.type === 'substitution' ? part.oldContent : part.content).join('');
+      return [Object.assign(Object.create(Object.getPrototypeOf(child)) as ManuscriptToken, child, { content })];
+    }
+    if (isComment(child) || child.criticType === 'critic_add') return [];
+    if (child.criticType === 'critic_del' || child.criticType === 'critic_highlight' && isComment(children[k + 1])) return read(child.content, child);
+    return child.criticType === 'critic_sub' ? read(child.oldText ?? '', child) : [child];
+  });
 }
 
 /** Parse an entire revision payload so formatting delimiters can span protected paragraph breaks. */
@@ -2544,10 +2555,11 @@ function markWrappedLatexBlocks(tokens: Token[], text: string, lineCount: number
  *  whose label is `label`, as `![caption](x.png){#label}` reads, which a
  *  Mermaid diagram's figure's caption is read as (see diagramFigure in
  *  mermaid/cell-options.ts), and import reads a Word caption back as:
- *  undefined where it doesn't read so, as with a line end or a ] alone.
- *  `linkDefinitions` are the document's, which its reference links use. */
-export function figureImageRun(caption: string, label: string, linkDefinitions?: Record<string, unknown>, folder?: string): MdRun | undefined {
-  if (/[\r\n]/.test(caption)) return undefined;
+ *  undefined where it doesn't read so, as with a ] alone, or a line end but
+ *  for one of `lines`. `linkDefinitions` are the document's, which its
+ *  reference links use. */
+export function figureImageRun(caption: string, label: string, linkDefinitions?: Record<string, unknown>, folder?: string, lines = false): MdRun | undefined {
+  if (!lines && /[\r\n]/.test(caption)) return undefined;
   const text = '![' + caption + '](x.png){#' + label + '}';
   const source = folder ? { text, lines: [0, 1], folders: new Map([[0, folder]]) } : undefined;
   const tokens = parseMd(text, undefined, false, source, linkDefinitions);
@@ -4255,8 +4267,9 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
 
       case 'image': {
         const src = imageFilePath(token.attrGet?.('src') || '');
-        // What a figure's caption shows, which Word has its comments beside
-        const shown = token.meta?.figure ? withoutComments(token.children ?? []) : token.children ?? [];
+        // What a figure's caption shows, but for its tracked changes and
+        // comments, which Word has beside it
+        const shown = token.meta?.figure ? beforeChanges(token.children ?? []) : token.children ?? [];
         // Its text, a soft break a space as in a paragraph and a hard break
         // a line break
         const altOf = (contentOf: (child: Token) => string, children: Token[] = shown) => children.map(child => child.type === 'softbreak' ? ' '

@@ -363,20 +363,20 @@ describe('preview citations', () => {
     expect(preview.entries).toHaveLength(3);
   });
 
-  test('a caption cites directly, leaving notes and citations inside tracked changes out of the scan', async () => {
+  test('a caption cites directly and in text a tracked change adds, leaving notes out of the scan', async () => {
     const markdown = [
       '---\ncsl: ieee\n---',
       '| a |\n|---|\n| 1 |',
-      ': {++[@doe2019]++} [^n] Data [@smith2020] {#tbl-x}',
+      ': {++[@doe2019]++} [^n] {--[@lee2021]--}Data [@smith2020] {#tbl-x}',
       '[^n]: [@lee2021]',
     ].join('\n\n');
     const html = render(markdown);
     const word = await wordParts(markdown);
-    expect(shownText(html)).toContain('Data [1]');
-    expect(html).toContain('[@doe2019]</ins>');
-    expect(word.paragraphs).toContain('Table 1: {++[@doe2019]++} [^n] Data [1]');
+    expect(shownText(html)).toContain('Data [2]');
+    expect(html).toContain('[@lee2021]</del>');
+    expect(word.paragraphs).toContain('Table 1: [1] [^n] Data [2]');
     expect(previewParts(html).entries).toEqual(word.entries);
-    expect(word.entries).toHaveLength(1);
+    expect(word.entries).toHaveLength(2);
   });
 
   test('a native Mermaid caption registers its citation before prose', async () => {

@@ -1,0 +1,138 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import JSZip from 'jszip';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { convertDocx } from './converter';
+import { convertMdToDocx } from './md-to-docx';
+import { renderWithPlugin } from './test-helpers';
+
+// A change someone tracks in a caption in Word comes back in its Markdown, as
+// ![Rates by {++sub++}region.](a.png){#fig-rates}, and goes to Word again as
+// a tracked change. The paper's other captions stay as they are.
+
+const dir = mkdtempSync(join(tmpdir(), 'tracked-captions-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+for (const name of ['a.png', 'b.png']) writeFileSync(join(dir, name), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+
+const bibtex = '@article{smith2020, author={Smith, A}, title={T}, journal={J}, year={2020}}\n';
+const toWord = (markdown: string) => convertMdToDocx(markdown, { sourceDir: dir, bibtex });
+const documentOf = async (docx: Uint8Array) => (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+
+const PAPER = 'Before.\n\n![Rates by region [@smith2020].](a.png){#fig-rates}\n\nBetween.\n\n![Rates by age.](b.png){#fig-age}\n\n| a |\n|---|\n| b |\n\n: Counts by year {#tbl-a}\n\nMore.\n\n| c |\n|---|\n| d |\n\n: Counts by month {#tbl-b}\n\nSee @fig-age and @tbl-a.\n';
+
+const BY = 'w:id="901" w:author="Bo" w:date="2026-12-01T10:00:00Z"';
+const run = (text: string, properties = '') => '<w:r>' + properties + '<w:t xml:space="preserve">' + text + '</w:t></w:r>';
+const added = (text: string) => '<w:ins ' + BY + '>' + run(text) + '</w:ins>';
+const deleted = (text: string) => '<w:del ' + BY + '>' + run(text).replace(/w:t(?=[ >])/g, 'w:delText') + '</w:del>';
+const paragraph = (inner: string, mark = '') => '<w:p>' + (mark && '<w:pPr>' + mark + '</w:pPr>') + inner + '</w:p>';
+const ADDED_MARK = '<w:rPr><w:ins ' + BY + '/></w:rPr>';
+/** The paragraph of the caption with `text` in it, in its properties and all */
+const captionWith = (xml: string, text: string) => xml.match(/<w:p [^>]*>.*?<\/w:p>/gs)!.find(p => p.includes('"Caption"') && p.includes(text))!;
+/** The paper after `edit` of its Word file's body */
+async function edited(edit: (xml: string) => string, paper = PAPER) {
+  const { docx } = await toWord(paper);
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/document.xml')!.async('string'), now = edit(xml);
+  expect(now).not.toBe(xml);
+  zip.file('word/document.xml', now);
+  return convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+}
+const replaced = (text: string, by: string) => (xml: string) => {
+  const caption = captionWith(xml, text), at = new RegExp('<w:r><w:t[^>]*>' + text.replace(/[.()]/g, '\\$&') + '</w:t></w:r>');
+  return xml.replace(caption, () => caption.replace(at, () => by));
+};
+
+describe('a change tracked in Word in a caption', () => {
+  test.each<[string, (xml: string) => string, string, string]>([
+    ['a word added to a figure\'s', replaced('Rates by age.', run('Rates by ') + added('mean ') + run('age.')), 'Rates by age.', 'Rates by {++mean ++}age.'],
+    ['a word replaced in a table\'s', replaced('Counts by year', deleted('Counts') + added('Rates') + run(' by year')), 'Counts by year', '{~~Counts~>Rates~~} by year'],
+    ['all of its text', replaced('Counts by month', deleted('Counts by month')), 'Counts by month', '{--Counts by month--}'],
+    ['words moved', replaced('Rates by age.', '<w:moveFromRangeStart w:id="7" w:name="m"/><w:moveFrom ' + BY + '>' + run('Rates ') + '</w:moveFrom><w:moveFromRangeEnd w:id="7"/>' + run('by age.')
+      + '<w:moveToRangeStart w:id="8" w:name="m"/><w:moveTo ' + BY + '>' + run(' Rates') + '</w:moveTo><w:moveToRangeEnd w:id="8"/>'), 'Rates by age.', '{--Rates --}by age.{++ Rates++}'],
+    ['a word\'s formatting', replaced('Counts by year', run('Counts', '<w:rPr><w:b/><w:rPrChange ' + BY + '><w:rPr/></w:rPrChange></w:rPr>') + run(' by year')), 'Counts by year', '**Counts** by year'],
+  ])('%s changes that caption alone', async (_name, edit, was, now) => {
+    const { markdown } = await edited(edit);
+    expect(markdown).toBe(PAPER.replace(was, () => now));
+    // And goes to Word and back as it is
+    const { docx, warnings } = await toWord(markdown);
+    expect(warnings).toEqual([]);
+    expect((await convertDocx(docx)).markdown).toBe(markdown);
+  });
+
+  test('a citation deleted with its caption\'s text is the text it showed, as anywhere', async () => {
+    const { markdown } = await edited(xml => {
+      const caption = captionWith(xml, 'Rates by region'), at = caption.lastIndexOf('<w:r>', caption.indexOf('Rates by region'));
+      return xml.replace(caption, () => caption.slice(0, at) + caption.slice(at).replace(/w:t(?=[ >])/g, 'w:delText').replace(/instrText/g, 'delInstrText').replace(/<w:r>.*?<\/w:r>/gs, one => '<w:del ' + BY + '>' + one + '</w:del>'));
+    });
+    expect(markdown).toBe(PAPER.replace('Rates by region [@smith2020].', '{--Rates by region (Smith, 2020).--}'));
+  });
+
+  test('a citation deleted in the Markdown is one again where the change is rejected', async () => {
+    for (const caption of ['Rates {--[@smith2020]--}', 'Rates {~~by [@smith2020] year~>*now*~~}']) {
+      for (const paper of ['![' + caption + '](a.png){#fig-a}\n', '| a |\n|---|\n| b |\n\n: ' + caption + ' {#tbl-a}\n']) expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
+    }
+  });
+
+  test('a paragraph added after a caption, or before a figure or a caption, is that paragraph\'s change', async () => {
+    const marked = (p: string) => p.replace('</w:pPr>', ADDED_MARK + '</w:pPr>');
+    const NEW = '{++New one.++}\n\n';
+    for (const [edit, now] of [
+      [(xml: string) => xml.replace(captionWith(xml, 'Rates by region'), p => marked(p) + paragraph(added('New one.'))), PAPER.replace('Between.', NEW + 'Between.')],
+      [(xml: string) => xml.replace(captionWith(xml, 'Rates by region'), p => marked(p) + paragraph('')), PAPER],
+      [(xml: string) => xml.replace(captionWith(xml, 'Counts by year'), p => paragraph(added('New one.'), ADDED_MARK) + p), PAPER.replace('| a |', NEW + '| a |')],
+      [(xml: string) => { const at = xml.indexOf('<w:p ', xml.indexOf('Between.')); return xml.slice(0, at) + paragraph(added('New one.'), ADDED_MARK) + xml.slice(at); }, PAPER.replace('![Rates by age', NEW + '![Rates by age')],
+    ] as const) expect((await edited(edit)).markdown).toBe(now);
+  });
+});
+
+describe('a caption import can\'t read as one', () => {
+  const texts = PAPER.replace('![Rates by region [@smith2020].](a.png){#fig-rates}', '![Rates by region.](a.png)\n\n{++Figure ++}1: Rates by region [@smith2020].')
+    .replace('![Rates by age.](b.png){#fig-age}', '![Rates by age.](b.png)\n\nFigure 2: Rates by age.').replace('@fig-age', 'Figure 2');
+
+  test('comes back once, as text, not in its image too', async () => {
+    const { markdown } = await edited(xml => { const caption = captionWith(xml, 'Rates by region'); return xml.replace(caption, () => caption.replace(run('Figure '), added('Figure '))); });
+    expect(markdown).toBe(texts);
+  });
+
+  test('stays deleted, and its image keeps its size', async () => {
+    const paper = '![A](a.png){#fig-a width=2in fig-alt="A \\"map\\""}\n\n![B](b.png){#fig-b}\n';
+    const { markdown } = await edited(xml => xml.replace(captionWith(xml, '>A<'), ''), paper);
+    expect(markdown).toBe('![A "map"](a.png){width=2in}\n\n![B](b.png){#fig-b}\n');
+  });
+
+  test('and an image export gave no caption keeps its label', async () => {
+    const paper = '- ![A](a.png){#fig-a}\n\n![B](b.png){#fig-b}\n';
+    expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
+  });
+});
+
+describe('a caption with CriticMarkup', () => {
+  const FIGURE = '![Rates {--of--}{++*for*++} {~~old~>new~~} years, $x{++y++}$.{>>Why?<<}](a.png){#fig-a}\n';
+
+  test('is tracked in Word, with the figure\'s alt text as it was before', async () => {
+    const xml = await documentOf((await toWord(FIGURE)).docx), caption = captionWith(xml, 'Rates ');
+    expect(caption.match(/<w:(?:ins|del) /g)).toHaveLength(5);
+    expect(caption).toMatch(/<w:ins [^>]*><w:r><w:rPr><w:i\/><\/w:rPr><w:t>for<\/w:t><\/w:r><\/w:ins>/);
+    expect(xml).toContain('descr="Rates of old years, x."');
+    expect(renderWithPlugin(FIGURE)).toContain('alt="Rates of old years, ."');
+  });
+
+  test('and has what a caption can\'t hold as text, in the change it\'s in', async () => {
+    const { docx, warnings } = await toWord('![A {++b[^n]\n\nc++}](a.png){#fig-a}\n\nText.[^n]\n\n[^n]: Note.\n');
+    expect(captionWith(await documentOf(docx), 'A ').match(/<w:ins .*<\/w:ins>/s)![0].replace(/<[^>]+>/g, '')).toBe('b[^n] c');
+    expect(warnings).toEqual(['The caption of figure {#fig-a} has a cross-reference, a note, a line break or an image, which Word gets as its Markdown, as text, in its caption.']);
+  });
+
+  test('and alt text taken from the caption stays so after a change is accepted', async () => {
+    const { markdown } = await edited(xml => xml.replace(/<w:del .*?<\/w:del>/s, '').replace(/<w:ins [^>]*>(.*?)<\/w:ins>/s, '$1'), '![Rates {~~of~>for~~} years](a.png){#fig-a}\n');
+    expect(markdown).toBe('![Rates for years](a.png){#fig-a}\n');
+  });
+});
+
+test('a link or a line end in a caption leaves every caption as it was', async () => {
+  for (const caption of ['By [link](https://e.com/a)', 'By\nyear', 'See https://e.com/b.', '*A **b** c*']) {
+    const paper = '![' + caption + '](a.png){#fig-a}\n\n![B](b.png){#fig-b}\n\n| a |\n|---|\n| b |\n\n: ' + caption + ' {#tbl-a}\n\nSee @fig-b and @tbl-a.\n';
+    expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
+  }
+});
