@@ -12236,16 +12236,21 @@ function readCaptions(
   };
   /** A diagram's caption as its fence's options had it, where Word shows it
    *  alike, so its fig-cap stays as written (see withFigureOptions), with
-   *  each change, an equation's too, by who made it, and the highlights on
-   *  equations and citations, as far as import's own form of it tells */
+   *  each change, an equation's too, by who made it, as far as import's own
+   *  form of it tells, and no highlight Word alone has on an equation or a
+   *  citation */
   const captionInFence = (image: ContentItem & { type: 'image' }, text: CaptionText): string | undefined => {
     const written = image.diagram && diagramFigure(image.diagram.code).caption;
     if (written === undefined || text.commentIds?.size) return undefined;
     const was = figureImageRun(written, 'fig-x', written.includes(']') ? definitions : undefined)?.figure?.captionRuns;
     if (!was || !readsBack(was, text)) return undefined;
-    const now = figureImageRun(captionMarkdown(text) ?? '', 'fig-x')?.figure?.captionRuns;
-    const exactly = (runs: MdRun[]) => captionTextShape(runs.flatMap(run => exportedCaptionPieces(run, true)));
-    return !now || !readsBack(now, text) || exactly(now) === exactly(was) ? written : undefined;
+    const exactly = (runs: MdRun[]) => runs.flatMap(run => exportedCaptionPieces(run, true));
+    const lit = exactly(was).flatMap(piece => piece && !('text' in piece) ? [piece.highlight] : []);
+    const inWord = text.items.filter(item => item.type === 'math' || item.type === 'citation' && item.revision?.type !== 'deletion');
+    if (inWord.some((item, k) => highlightColorOf(item) && !lit[k])) return undefined;
+    const own = captionMarkdown(text) ?? '', now = /\{(?:\+\+|--|~~)/.test(own) ? figureImageRun(own, 'fig-x')?.figure?.captionRuns : undefined;
+    const withCredits = (runs: MdRun[]) => captionTextShape(exactly(runs).map(piece => piece && !('text' in piece) ? { ...piece, highlight: undefined } : piece));
+    return !now || !readsBack(now, text) || withCredits(now) === withCredits(was) ? written : undefined;
   };
   const figures: Array<{ candidate: Candidate; image: ContentItem & { type: 'image' }; text: CaptionText; caption: string; readAlt: string }> = [];
   for (const candidate of chosen.figure?.candidates ?? []) {
