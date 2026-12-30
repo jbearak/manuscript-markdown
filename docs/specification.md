@@ -1497,7 +1497,7 @@ A reference can be in a link's text, as in `[as reported[^1]](https://example.co
 
 A reference can sit inside a tracked change. `{++as reported.[^1]++}` exports as a note inserted with its text, and `{--as reported.[^1]--}` as one deleted with it.
 
-When a label has more than one reference, Word's note belongs to one of them and the others cross-reference it. A cross-reference shows the number Word gives the note until Word updates it, as the template's note settings, which every section takes, number the notes: in their format, from their start, and from it again in each section where they restart in each section or on each page, since export can't know where a page ends. Without such settings, footnotes are numbered 1, 2, 3 and endnotes i, ii, iii, as Word numbers them.
+When a label has more than one reference, Word's note belongs to one of them and the others cross-reference it. A cross-reference shows the number Word gives the note until Word updates it, as the template's note settings, which every section takes, number the notes: in their format, from their start, and from it again in each section where they restart in each section or on each page, since export can't know where a page ends. Without such settings, footnotes are numbered 1, 2, 3 and endnotes i, ii, iii, as Word numbers them. When someone deletes the note in Word, the other references come back with their label and no definition, and the next export warns of them.
 
 A reference outside any tracked change gets the note when there is one, so accepting or rejecting a change never takes the note from a reference that stays.
 

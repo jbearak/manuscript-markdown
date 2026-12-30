@@ -32,14 +32,37 @@ Export a paper to Word and import that file with nothing changed in it, and ever
 
 If a coauthor edits the Word file, Git shows their edits. A paragraph where they changed one word keeps its line breaks and the rest of its Markdown. That includes what Word has no place for, such as where your lines end, `*` or `-` for a bullet, `_` or `*` for italics, the spacing of a table's columns, and `\widehat` rather than `\hat`.
 
-To do this, export puts a hidden bookmark in the Word file, as `_MdLayout0_1`, beside each paragraph, table row, equation, link or citation that import would otherwise write another way, and says what each means in a custom property, `MANUSCRIPT_LAYOUT`. Word doesn't show either, and a bookmark goes wherever its text does. They say how your Markdown is written, and don't repeat your sentences. They do hold what Word gets nothing of, such as a note that nothing refers to, so someone who looks inside the file can find it.
+To do this, export puts a hidden bookmark in the Word file, as `_MdLayout0_1`, beside each equation, and each paragraph, table row, link or citation that import would otherwise write another way, and says what each means in a custom property, `MANUSCRIPT_LAYOUT`. Word doesn't show either, and a bookmark goes wherever its text does. They say how your Markdown is written, and don't repeat your sentences. They do hold what Word gets nothing of, such as a note that nothing refers to, so someone who looks inside the file can find it.
 
 Some Word files come back in import's own style, which can make a large difference in Git:
 
 - One exported by an earlier version, which has no such bookmarks.
-- One saved by a program that drops them. LibreOffice keeps them, though it rewrites equations.
+- One saved by a program that drops them.
 
 A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold. In a few places import adds a backslash that Markdown doesn't need, as in `> [!NOTE] \- text`. A tag left open, as `<sub>` with no `</sub>`, comes back closed, and a tracked change inside another change or a `==highlight==` can come back beside it.
+
+### Files saved in LibreOffice
+
+LibreOffice rewrites much of a Word file when it saves one, even with no edits: it renumbers comments, drops the bold, spacing and alignment of equations, changes how links are written and leaves citations out of the tracked changes they're in. Import puts these back where nobody edited them, so a paper that someone opens and saves in LibreOffice comes back as it was, and one they edit comes back with their edits.
+
+Some things it loses for good:
+
+- **Comments in notes**: LibreOffice can't open a Word file with a comment in a footnote or an endnote. Move the comment to the text before you send the file.
+- **Notes after the first**: a table that ends one comes back without its label.
+- **Notes after the first, in some languages**: LibreOffice renames the bookmarks in these notes each time it opens a file. In Italian, Catalan, Galician, Occitan and Slovenian, the names no longer say what they did once someone has opened and saved the file several times, and in Greek once they have at all. Import then can't tell how the paper wrote some of what's in the notes, as the spaces in `$x  +  y$` or the label in `[a link][label]`, or, where someone also added, copied or moved a note, which note is which.
+- **Copied notes**: a copy of a note that someone pastes right before the note itself can take its label, and what refers to it, once someone has opened and saved the file there several times.
+- **Comments that end in or right before a deletion**: when LibreOffice opens a file it saved before, it shows all the text of such a comment as deleted, and saves it so.
+- **A rule or a display equation right before a change of page orientation**: when LibreOffice opens a file it saved before, it drops the rule, and joins the equation to the paragraph after it.
+- **Paragraphs that start with a comment on nothing**: it drops the bookmark that says how many blank lines are above one, so it comes back with one.
+- **Inserted paragraphs**: two in a row, each a change of its own by the same person at the same time, come back as one change. One that ends the paper, or is right before a table, comes back as text inserted in a paragraph, as `# {++New++}` for `{++# New++}`.
+- **Equations**: LibreOffice can't hold a few, as `\underset{x}{\max}` or `<x>`, and they come back as it shows them. So does one someone edits there, without its bold, spacing and alignment. An edit of those alone, of how letters are styled, as in `\mathcal{F}`, of a `\bigcup` or `\bigcap`, or of a box, a strike or a phantom, isn't seen, and neither a highlight on an equation nor a tracked change in one comes back. A new equation that looks like one deleted before it in its paragraph can come back with that one's bold. A table column that holds only equations comes back as left-aligned, `:---`, once LibreOffice has saved the file twice, and aligning left a single cell that holds only an equation isn't seen.
+- **Equations in tracked changes**: LibreOffice doesn't track equations. One beside other text of its change comes back in the change. One alone in it, or in a paragraph of its own, comes back outside it.
+- **Links**: one to an address that starts with `/`, as `/docs/data.md`, or to the paper's own folder, as `./`, comes back written from the Word file's folder where the file has moved since LibreOffice saved it, and one that starts with `//` comes back without its site. One someone cuts and pastes elsewhere comes back without its title. When someone deletes all of a link's text, or types other text over it, LibreOffice makes a link of what's after it. Import takes that out of the link, but not once someone has opened and saved the file in LibreOffice again. Deleting a link that touches the next one, with no space between them, can give that one its address.
+- **Comments in the middle of a link's text**: once someone has opened and saved the file three times, the words after the comment aren't in the link any more.
+- **Comments with IDs on the same words**: LibreOffice always puts one inside the other, so `{#1}{#2}text{/1}{/2}` comes back as `{#2}{#1}text{/1}{/2}`.
+- **Line ends in comments**: one in a comment's text comes back as a blank line.
+- **Comments by one person in one minute**, or with no name or date: where someone deletes one, and edits another or leaves one with the same words, that one can come back without its ID, or written as the deleted one was, as with that one's.
+- **Pictures used more than once**: when someone deletes the first of them, the others come back with a file name of their own and their size in pixels.
 
 ## Round-Trip Features
 

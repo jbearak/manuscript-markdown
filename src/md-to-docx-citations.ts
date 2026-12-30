@@ -1,6 +1,6 @@
 import { BibtexEntry } from './bibtex-parser';
 import { bibliographyShown, buildItemData, citationShown, citationShownWithin, mapBibtexTypeToCSL, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote, withAffixes, withNamesAsRead, type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
-import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes } from './latex-to-omml';
+import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, LITERAL, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
 
@@ -628,15 +628,17 @@ function tracksInPlace(latex: string, parts: CriticMathPart[], numbered: boolean
   return withWordBackslashes(() => {
     const omml = trackedLatexToOmml(latex, (element, content) => '<' + element + '>' + content + '</' + element + '>', undefined, numbered)
       .split(MATH_HIGHLIGHT_RPR).join('');
+    // Without the mark of a text, which a word alone doesn't have
+    const runs = (xml: string) => joinedRuns(xml.split(LITERAL).join(''));
     const view = (accepted: boolean) => {
       const [keep, drop] = accepted ? ['w:ins', 'w:del'] : ['w:del', 'w:ins'];
       return omml.replace(new RegExp('<' + drop + '>[\\s\\S]*?</' + drop + '>', 'g'), '').replace(new RegExp('</?' + keep + '>', 'g'), '');
     };
     return [true, false].every(accepted => {
-      const tracked = joinedRuns(view(accepted));
+      const tracked = runs(view(accepted));
       const viewLatex = equationViewLatex(parts, accepted);
-      return tracked === joinedRuns(equationViewOmml(viewLatex, undefined, numbered))
-        || numbered && tracked === joinedRuns(equationViewOmml(viewLatex, undefined, true, true));
+      return tracked === runs(equationViewOmml(viewLatex, undefined, numbered))
+        || numbered && tracked === runs(equationViewOmml(viewLatex, undefined, true, true));
     });
   });
 }

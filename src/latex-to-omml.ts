@@ -64,10 +64,12 @@ const LATEX_UNICODE_MAP: Map<string, string> = new Map([
 ]);
 
 const LATEX_ACCENT_MAP: Map<string, string> = new Map([
-  // m:acc has no wide form; the wide variants reuse the \hat and \tilde characters
-  ['\\widehat', 'ˆ'],
+  // m:acc has no wide form; the wide variants reuse the \hat and \tilde
+  // characters. The hat's is Word's own, as LibreOffice shows ˆ as an acute
+  // accent
+  ['\\widehat', '\u0302'],
   ['\\widetilde', '~'],
-  ['\\hat', 'ˆ'],
+  ['\\hat', '\u0302'],
   ['\\bar', '¯'],
   ['\\dot', '˙'],
   ['\\ddot', '\u0308'],
@@ -419,8 +421,17 @@ function unescapeXmlChars(text: string): string {
  *  with no base writes it, which TeX's spaces before it don't change */
 const SCRIPT_TEXT_FIRST_RE = /^(?:(?!<m:t[ >])[\s\S]|<m:t(?: [^>]*)?>\s*<\/m:t>)*<m:t(?: [^>]*)?>\s*[\^_]/;
 
+// That a run's text is shown as it is, which Word does without it.
+// LibreOffice without it takes words in a text such as "births in 2010" for
+// signs, as these are to it alone too, and leaves out a command.
+export const LITERAL = '<m:lit/>';
+const SIGN_WORD = /^(?:i{1,3}nt|intd|l{1,3}int|sum|prod|func|oper|lim(?:inf|sup)?)$/i;
+// And these, but in capitals only, as it writes Log as log
+const FUNCTION_WORD = /^(?:exp|ln|log|(?:arc?)?(?:cos|cot|sin|tan)h?)$/i;
+const isSign = (text: string): boolean => SIGN_WORD.test(text) || text !== text.toLowerCase() && FUNCTION_WORD.test(text);
+
 function makeRun(text: string): string {
-  return '<m:r><m:t>' + escapeXmlChars(text) + '</m:t></m:r>';
+  return '<m:r>' + (/^\\[A-Za-z]*$/.test(text) ? '<m:rPr>' + LITERAL + '</m:rPr>' : '') + '<m:t>' + escapeXmlChars(text) + '</m:t></m:r>';
 }
 
 /**
@@ -430,11 +441,11 @@ function makeRun(text: string): string {
  */
 function makeStyledRun(text: string, preserveSpace = false): string {
   const t = preserveSpace && /^\s|\s$/.test(text) ? '<m:t xml:space="preserve">' : '<m:t>';
-  return '<m:r><m:rPr><m:sty m:val="p"/></m:rPr>' + t + escapeXmlChars(text) + '</m:t></m:r>';
+  return '<m:r><m:rPr>' + (preserveSpace && (isSign(text) || text.length > 1 && /[^A-Za-z]/.test(text)) ? LITERAL : '') + '<m:sty m:val="p"/></m:rPr>' + t + escapeXmlChars(text) + '</m:t></m:r>';
 }
 
 function makeAlphabetRun(text: string, rPr: string): string {
-  return '<m:r><m:rPr>' + rPr + '</m:rPr><m:t>' + escapeXmlChars(text) + '</m:t></m:r>';
+  return '<m:r><m:rPr>' + (isSign(text) ? LITERAL : '') + rPr + '</m:rPr><m:t>' + escapeXmlChars(text) + '</m:t></m:r>';
 }
 
 function makeHiddenCommentRun(text: string): string {
@@ -1065,7 +1076,7 @@ class Parser {
       }
 
       case '\\mathrm':
-        return this.styleGroup(text => makeStyledRun(text));
+        return this.styleGroup(text => makeAlphabetRun(text, '<m:sty m:val="p"/>'));
 
       case '\\mathcal':
         return this.styleGroup(makeCalligraphicRun);
@@ -1076,7 +1087,7 @@ class Parser {
         // with the OMML→LaTeX direction which emits \operatorname{name}{arg}.
         // \operatorname* puts limits under the name, like \lim.
         const limitsUnder = this.consumeStarVariant();
-        return this.parseFunction(this.parseTextGroup(text => makeStyledRun(text)), limitsUnder);
+        return this.parseFunction(this.parseTextGroup(text => makeAlphabetRun(text, '<m:sty m:val="p"/>')), limitsUnder);
       }
 
       case '\\limits':

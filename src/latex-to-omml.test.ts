@@ -124,7 +124,7 @@ describe('latexToOmml', () => {
 
   test('accents', () => {
     const result = latexToOmml('\\hat{x}');
-    expect(result).toBe('<m:acc><m:accPr><m:chr m:val="ˆ"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>');
+    expect(result).toBe('<m:acc><m:accPr><m:chr m:val="\u0302"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>');
   });
 
   test('matrices', () => {
@@ -176,9 +176,17 @@ describe('latexToOmml', () => {
     expect(result).toBe('<m:func><m:fName><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>A&amp;B</m:t></m:r></m:fName><m:e><m:r><m:t>x</m:t></m:r></m:e></m:func>');
   });
 
+  // LibreOffice takes these for signs and functions of its own without the mark
+  test.each(['\\text{Sum}', '\\mathrm{int}', '\\mathbf{SUM}', '\\operatorname{int}(A)', '\\text{births in 2010}', '\\mathrm{Log}'])('%s is marked as text', latex => {
+    expect(latexToOmml(latex)).toContain('<m:rPr><m:lit/><m:sty');
+  });
+  test.each(['\\text{if}', '\\mathrm{log}', '\\log x', '\\lim_x', '\\operatorname{logit}(p)', '\\text{ }', '\\int x', '\\sum x'])('%s is not', latex => {
+    expect(latexToOmml(latex)).not.toContain('<m:lit/>');
+  });
+
   test('fallback for unsupported', () => {
     const result = latexToOmml('\\unsupported{x}');
-    expect(result).toBe('<m:r><m:t>\\unsupported</m:t></m:r><m:r><m:t>x</m:t></m:r>');
+    expect(result).toBe('<m:r><m:rPr><m:lit/></m:rPr><m:t>\\unsupported</m:t></m:r><m:r><m:t>x</m:t></m:r>');
   });
 
   test('nested constructs', () => {
@@ -762,7 +770,7 @@ describe('equations nested past the limit', () => {
     for (const latex of ['{a'.repeat(12000), '\\sqrt[a'.repeat(8000) + ']'.repeat(8000) + 'x', '\\sin('.repeat(8000) + 'x', '\\left('.repeat(20000) + 'x']) {
       const commands: string[] = [];
       const omml = latexToOmml(latex, command => commands.push(command));
-      expect(omml).toStartWith('<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>' + latex.slice(0, 20).replace(/</g, '&lt;'));
+      expect(omml).toStartWith('<m:r><m:rPr><m:lit/><m:sty m:val="p"/></m:rPr><m:t>' + latex.slice(0, 20).replace(/</g, '&lt;'));
       expect(commands).toEqual(['nesting deeper than 256 levels']);
     }
     const { docx, warnings } = await convertMdToDocx('Before.\n\n$$' + '{a'.repeat(12000) + '$$\n\nAfter.\n');
@@ -801,7 +809,7 @@ describe('equations nested past the limit', () => {
     // \left( is one level, not two; past 256 the parser doesn't read it
     const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
     const commands: string[] = [];
-    expect(latexToOmml(pairs(257), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(latexToOmml(pairs(257), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:lit/><m:sty m:val="p"/>');
     expect(commands).toEqual(['nesting deeper than 256 levels']);
   });
 
@@ -810,7 +818,7 @@ describe('equations nested past the limit', () => {
     const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
     expect(latexToOmml(pairs(31))).toContain('<m:d>');
     const commands: string[] = [];
-    expect(latexToOmml(pairs(32), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(latexToOmml(pairs(32), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:lit/><m:sty m:val="p"/>');
     expect(commands).toEqual(['nesting deeper than 32 levels']);
     const fraction = (n: number) => Array.from({ length: n }).reduce<string>(inner => '\\frac{1}{' + inner + '}', 'x');
     for (const latex of [fraction(31), fraction(50), '\\sum_{i=0}^{n}'.repeat(50) + 'x']) {

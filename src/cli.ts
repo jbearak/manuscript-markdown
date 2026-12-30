@@ -693,6 +693,7 @@ async function runDocxToMd(options: CliOptions) {
   const existingBibtex = paperBibtex ?? (isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath)));
   const sections = markdownFileOutput(mdPath, () => options.force);
   const result = await convertDocx(data, options.citationKeyFormat, {
+    folder: path.dirname(path.resolve(options.inputPath)),
     markdownFileAvailable: sections.available,
     pictures: () => sections.pictures(project),
     tableIndent: options.tableIndent,

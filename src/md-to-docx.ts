@@ -15,7 +15,7 @@ import { parseFrontmatter, maskFrontmatter, frontmatterAsWritten, frontmatterLay
 import { formatTableNumbers, mayFormatTables } from './table-number-format';
 import { paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity, type TableIdentity, type TableNumberFormat } from './table-metadata';
 import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
-import { type ListMeta, type UnnumberedListParagraph, citationAsImported, equationReadsBack, linkTailAsImported, listPlacesOf, runContentShows, styleListMeta, trackedEquationMark, ZoteroBiblData } from './converter';
+import { type ListMeta, type UnnumberedListParagraph, citationAsImported, equationMark, linkTailAsImported, listPlacesOf, runContentShows, styleListMeta, trackedEquationMark, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
 import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from './mermaid/info';
@@ -147,8 +147,9 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, fontKeyChangesNothing, ty
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { showsInEmphasis } from './nested-emphasis';
-import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isBlockLayout, isEmptyTarget, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
+import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isBlockLayout, isEmptyTarget, noteBlockLayouts, noteMarkName, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
+import { keepsAddress, lineEndMarkName, linkTextName, savedAddress, trackedMarkName } from './libreoffice';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
 export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
@@ -724,7 +725,7 @@ export interface DocxGenState {
   trackedNoteReference?: boolean;    // whether a note reference sits in a tracked change
   ownedNoteLabels?: Set<string>;     // note labels whose Word note reference has been written
   noteRevision?: 'addition';         // set while generating inserted content
-  layouts?: { document: NotedLayout; blocks: Map<string, number>; written: Map<string, number>; marks: number; definitions: ReadonlySet<string>; placeTexts: ReadonlyMap<string, string>; dates: Record<string, string> }; // how the paper lays out its blocks (see block-layout.ts)
+  layouts?: { document: NotedLayout; blocks: Map<string, number>; written: Map<string, number>; marks: number; definitions: ReadonlySet<string>; placeTexts: ReadonlyMap<string, string>; dates: Record<string, string>; marked: Set<string> }; // how the paper lays out its blocks (see block-layout.ts)
   nextBookmarkId: number; // counter for unique bookmark IDs within footnotes/endnotes XML
   captions: CaptionOptions; // the words a caption shows and where it goes, from the frontmatter (see captions.ts)
   captionNumbering: CaptionNumbering;
@@ -1226,7 +1227,8 @@ function generateDeletedCriticContent(
     if (run.type === 'softbreak') {
       const merged = mergeRunFormatting(run, outer, forced);
       const rPr = generateRPr({ ...merged, type: 'softbreak' }, tableRunRPr(state, merged), !!state.layouts);
-      emit('<w:r>' + (rPr ? rPr : '') + delText(' ') + '</w:r>', run);
+      const mark = state.layouts && run.href ? markXml(lineEndMarkName(state.layouts.marks++), state) : '';
+      emit(mark + '<w:r>' + (rPr ? rPr : '') + delText(' ') + '</w:r>', run);
       continue;
     }
     if (run.type === 'hardbreak') {
@@ -1392,7 +1394,7 @@ function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition'
     owned.add(label);
     (state.noteLandscape ??= new Map()).set(label, sectionIsLandscape(state));
     const tag = state.notesMode === 'endnotes' ? 'w:endnoteReference' : 'w:footnoteReference';
-    // With its label, as Word numbers its notes again once there's another
+    // With its label too, for where someone types over the note and its mark
     return writtenMark(JSON.stringify([label]), state) + '<w:r>' + rPr + '<' + tag + ' w:id="' + noteId + '"/></w:r>';
   }
   // Cross-reference field pointing to the bookmark around the note's self-ref mark
@@ -1601,14 +1603,19 @@ function defaultRevisionAuthor(options?: MdToDocxOptions): string {
   return options?.authorName || 'Unknown';
 }
 
+/** Who made a change and when, as Word has it */
+function revisionCredit(state: DocxGenState, metadata?: RevisionMetadata, options?: MdToDocxOptions): { author: string; date: string } {
+  // A credit's date is in the paper's timezone, as a comment's is
+  const date = metadata?.date && wordDate(metadata.date, state) || '';
+  return { author: metadata?.author || (date ? '' : defaultRevisionAuthor(options)), date };
+}
+
 /** Word requires an author. Remember the IDs on which export supplied
  *  one, including each fragment of a split link or equation. A timestamp
  *  alone gets an empty author. Keep its exact offset and precision. */
 function revisionAttributes(state: DocxGenState, metadata?: RevisionMetadata, options?: MdToDocxOptions): string {
   const id = state.commentId++;
-  // A credit's date is in the paper's timezone, as a comment's is
-  const date = metadata?.date && wordDate(metadata.date, state);
-  const author = metadata?.author || (date ? '' : defaultRevisionAuthor(options));
+  const { author, date } = revisionCredit(state, metadata, options);
   if (!metadata?.author && !date) (state.revisionDefaults ??= new Set()).add(id);
   else state.creditedChanges = true;
   if (metadata?.author === defaultRevisionAuthor(options) && !date) state.creditedAsDefault = true;
@@ -1628,6 +1635,11 @@ function copyRevisionId(state: DocxGenState, attrs: string): number {
  *  writes a link in a change, since a w:ins or w:del holds only runs. */
 function trackedChangeXml(tag: 'w:ins' | 'w:del', contentXml: string, links: RegExp, state: DocxGenState, metadata: RevisionMetadata | undefined, options?: MdToDocxOptions): string {
   const change = (content: string) => '<' + tag + revisionAttributes(state, metadata, options) + '>' + content + '</' + tag + '>';
+  // Each equation in it with a mark that says so, before the one of its LaTeX
+  if (state.layouts && contentXml.includes('<m:oMath')) {
+    const { author, date } = revisionCredit(state, metadata, options);
+    contentXml = contentXml.replace(/<w:bookmarkStart w:id="\d+" w:name="_MdWritten\d+_(\d+)"\/><w:bookmarkEnd w:id="\d+"\/>(?=<m:oMath)/g, (mark: string, number: string) => markXml(trackedMarkName(tag, author, date, number), state) + mark);
+  }
   let xml = '';
   let last = 0;
   for (const link of contentXml.matchAll(links)) {
@@ -1787,12 +1799,13 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const withoutLink = (linkRun: MdRun): MdRun => ({
         ...linkRun, href: undefined,
         ...(linkRun.type === 'image' ? { linkRId: hyperlinkRelationshipId(run.href!, state) } : {}),
+        ...(linkRun.type === 'softbreak' ? { inLink: true as const } : {}),
         ...(linkRun.innerRuns ? { innerRuns: linkRun.innerRuns.map(withoutLink) } : {}),
         ...(linkRun.oldRuns ? { oldRuns: linkRun.oldRuns.map(withoutLink) } : {}),
         ...(linkRun.newRuns ? { newRuns: linkRun.newRuns.map(withoutLink) } : {}),
       });
-      const inner = generateRuns(inputRuns.slice(ri, end).map(withoutLink), state, options, bibEntries, citeprocEngine);
-      xml += linkMark(run, state) + '<w:hyperlink r:id="' + hyperlinkRelationshipId(run.href, state) + '">' + inner + '</w:hyperlink>';
+      const mark = linkMark(run, state), inner = generateRuns(inputRuns.slice(ri, end).map(withoutLink), state, options, bibEntries, citeprocEngine);
+      xml += mark + '<w:hyperlink r:id="' + hyperlinkRelationshipId(run.href, state) + '">' + inner + '</w:hyperlink>';
       ri = end - 1;
     } else if (run.type === 'text' && holdsRawHtmlLineEnd(run)) {
       xml += '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + rawHtmlTextElements(run, 'w:t') + '</w:r>';
@@ -1805,6 +1818,8 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += generateRun(run.text, rPr);
     } else if (run.type === 'softbreak') {
       const rPr = generateRPr(run, tableRunRPr(state, run), !!state.layouts);
+      // Which also keeps two in a row from being saved as one of two spaces
+      if (state.layouts && (run.inLink || inputRuns[ri - 1]?.type === 'softbreak')) xml += markXml(lineEndMarkName(state.layouts.marks++), state);
       xml += '<w:r>' + (rPr ? rPr : '') + '<w:t xml:space="preserve"> </w:t></w:r>';
     } else if (run.type === 'hardbreak') {
       const rPr = generateRPr(run, tableRunRPr(state, run));
@@ -1985,7 +2000,10 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const inField = result.textAfter === undefined ? undefined : (run.keys ?? []).flatMap((key, k) => bibEntries?.has(key) ? [k] : []);
       const imported = inField ? citationAsImported({ keys: inField.map(k => run.keys![k]), modifiers: inField.map(k => run.modifiers?.[k] ?? {}) })
         : !result.missingKeys?.length ? citationAsImported(run) : result.text?.slice(1, -1);
-      if (imported !== undefined && (imported !== run.text || !inField && result.missingKeys?.length)) xml += writtenMark(JSON.stringify([run.text, imported, ...result.textAfter === undefined ? [] : [result.textAfter]]), state);
+      // Or after one so marked that import writes the same (see linkMark)
+      const isMarked = imported !== undefined && (imported !== run.text || !inField && !!result.missingKeys?.length || !!state.layouts?.marked.has('[' + imported));
+      if (isMarked) state.layouts?.marked.add('[' + imported);
+      if (isMarked) xml += writtenMark(JSON.stringify([run.text, imported, ...result.textAfter === undefined ? [] : [result.textAfter]]), state);
       xml += result.xml;
       if (state.citationText.trimmed && !state.citationText.warned) {
         state.citationText.warned = true;
@@ -2953,25 +2971,56 @@ function writtenMark(text: string, state: DocxGenState, nameOf = writtenMarkName
   return markXml(nameOf(index, state.layouts.marks++), state);
 }
 
-/** The mark before a link, of `run`, its first, whose destination import
- *  would write otherwise, but not a reference to a definition the layouts
- *  don't hold, which import has nowhere to write */
-const linkMark = (run: MdRun, state: DocxGenState): string => run.href !== undefined && run.linkTail !== undefined
-  && (run.linkTail !== BARE_TARGET || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
-  && (run.linkDefinition === undefined || state.layouts?.definitions.has(run.linkDefinition))
-  && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href)
-  ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
+/** Whether import would write the destination of a link, of `run`, its
+ *  first, otherwise, as it is or as LibreOffice saves it */
+const isLinkRewritten = (run: MdRun): boolean => run.href !== undefined
+  && !!(run.linkTail !== BARE_TARGET || !keepsAddress(run.href) || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
+  && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href || !keepsAddress(run.href));
 
-/** An equation's OMML, after a mark with its LaTeX where import would write
- *  it otherwise */
-function equationXml(run: MdRun, state: DocxGenState, warnings?: string[]): string {
-  const xml = generateMathXml(run.text, !!run.display, warnings);
-  const fence = '$'.repeat(2), written = run.display && !run.bareLatex ? fence + run.text + fence : run.text;
-  return (equationReadsBack(written, xml, !!run.display) ? '' : writtenMark(written, state)) + xml;
+/** The mark before that link, but not before a reference to a definition the
+ *  layouts don't hold, which import has nowhere to write. One after a link
+ *  with a mark, to a file or page of the same name, has its own too, as
+ *  LibreOffice can write the two addresses the same: were that one deleted,
+ *  its mark, left behind, would be this one's. */
+function linkMark(run: MdRun, state: DocxGenState): string {
+  if (!state.layouts || run.linkTail === undefined || run.linkDefinition !== undefined && !state.layouts.definitions.has(run.linkDefinition)) return '';
+  const address = '(' + savedAddress(run.href ?? '', undefined).replace(/^.*\/(?=.)/s, ''), isMarked = isLinkRewritten(run) || state.layouts.marked.has(address);
+  if (isMarked) state.layouts.marked.add(address);
+  return isMarked ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
 }
 
-/** The property of the document's layouts */
-function layoutProps(state: DocxGenState): CustomPropEntry[] {
+// Where bookmarks, comments and changes start or end, and what's after a link
+// there: another link, a note, a picture, an equation or a field
+const EDGES = /(?:<w:bookmark[^>]*\/>|<\/?w:(?:ins|del)\b[^>]*>|<w:commentRange[^>]*\/>|<w:r><w:rPr><w:rStyle w:val="CommentReference"\/><\/w:rPr><w:commentReference [^>]*\/><\/w:r>)*/y;
+const PIECE = /<w:hyperlink |<m:oMath|<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:(?:footnoteReference|endnoteReference|drawing|fldChar)\b/sy;
+/** A part's XML, whose links' addresses `hrefs` has, with a bookmark around the
+ *  text of each link whose end LibreOffice loses where it saves its own file
+ *  again: one right before another piece, which it takes into the link, and
+ *  one with text of more than one run that goes to a place in a page or is
+ *  right after another link, which it ends after the first run */
+function withLinkTexts(xml: string, state: DocxGenState, hrefs: ReadonlyMap<string, string>): string {
+  const { layouts } = state;
+  if (!layouts) return xml;
+  let next = -1;
+  return xml.replace(HYPERLINK_RE, (link: string, id: string, text: string, at: number) => {
+    const href = hrefs.get(id) ?? '', isCut = (href.includes('#') || at === next) && (text.match(/<w:r>|<m:oMath>/g)?.length ?? 0) > 1;
+    EDGES.lastIndex = at + link.length;
+    EDGES.exec(xml);
+    PIECE.lastIndex = next = EDGES.lastIndex;
+    if (!PIECE.test(xml) && !isCut) return link;
+    const bookmark = state.nextBookmarkId++;
+    return '<w:bookmarkStart w:id="' + bookmark + '" w:name="' + linkTextName(layouts.marks++, href) + '"/>' + link + '<w:bookmarkEnd w:id="' + bookmark + '"/>';
+  });
+}
+
+/** An equation's OMML, after a mark with its LaTeX, as import can write it
+ *  otherwise, and LibreOffice saves it otherwise */
+function equationXml(run: MdRun, state: DocxGenState, warnings?: string[]): string {
+  return writtenMark(equationMark(run.text, !!run.display, run.bareLatex), state) + generateMathXml(run.text, !!run.display, warnings);
+}
+
+/** The property of the layouts of the document whose body is `documentXml` */
+function layoutProps(state: DocxGenState, documentXml: string): CustomPropEntry[] {
   if (!state.layouts) return [];
   const { document, blocks, written, dates, placeTexts } = state.layouts;
   const commentIds = new Set(state.comments.map(comment => comment.id));
@@ -2980,13 +3029,14 @@ function layoutProps(state: DocxGenState): CustomPropEntry[] {
     const id = state.commentIdMap.get(name.slice(1));
     return id !== undefined && commentIds.has(id);
   });
-  const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name]))), { end, usualEnd, ...own } = document;
+  const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name])), state.consecutiveReplyParaIds,
+    state.comments.length > 1 ? Array.from(documentXml.matchAll(/<w:commentReference w:id="(\d+)"/g), ([, id]) => Number(id)) : []), { end, usualEnd, ...own } = document;
   const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
     const block = JSON.parse(key) as BlockLayout;
     const own = { ...block, ...block.above ? { above: placed(block.above) } : {}, ...block.below ? { below: placed(block.below) } : {} };
     // One import would refuse goes, as it refuses all with it
     return isBlockLayout(own) ? own : {};
-  }), ...written.size > 0 ? { written: [...written.keys()] } : {} };
+  }), ...written.size > 0 ? { written: [...written.keys()], own: true as const } : {} };
   return chunkCustomProps(LAYOUT_PROPERTY, JSON.stringify(layout), 4000);
 }
 
@@ -5933,7 +5983,7 @@ export async function convertMdToDocx(
     noteImageRelationships: new Map(),
     noteNextRId: 1,
     footnoteCrossRefLabels: new Set(),
-    layouts: options?.keepLayout === false ? undefined : { document: documentLayout, blocks: new Map(), written: new Map(), marks: 0, definitions: heldDefinitions, placeTexts, dates: {} },
+    layouts: options?.keepLayout === false ? undefined : { document: documentLayout, blocks: new Map(), written: new Map(), marks: 0, definitions: heldDefinitions, placeTexts, dates: {}, marked: new Set() },
     nextBookmarkId: 0,
     captions,
     captionNumbering: new CaptionNumbering(captions),
@@ -6117,7 +6167,7 @@ export async function convertMdToDocx(
     // so NOTEREF fields in the document body can point to it.
     const unmarkedSelfRefRun = '<w:r><w:rPr><w:rStyle w:val="' + refStyle + '"/></w:rPr><' + selfRefTag + '/></w:r>';
     const marked = state.footnoteCrossRefLabels.has(label);
-    const selfRefRun = marked ? bookmarkedSelfRef(unmarkedSelfRefRun, noteId, state) : unmarkedSelfRefRun;
+    const selfRefRun = (marked ? bookmarkedSelfRef(unmarkedSelfRefRun, noteId, state) : unmarkedSelfRefRun) + (state.layouts ? markXml(noteMarkName(noteId), state) : '');
     const savedCustomStyle = state.activeCustomStyle;
     // Its images and tables fit the page it's on: a footnote's, its owning
     // reference's, and an endnote's, at the document's end, the last
@@ -6179,9 +6229,10 @@ export async function convertMdToDocx(
           const runs = generateRuns(firstRuns, state, options, bibEntries, citeprocEngine);
           // A space after the note's mark, as Word puts one there, which
           // import takes off (see parseNoteBody), so the note's text, and
-          // whitespace it starts with, comes after it as in Word's own notes
+          // whitespace it starts with, comes after it as in Word's own notes.
+          // The marks are between, as LibreOffice drops one before the note's.
           const separator = '<w:r><w:t xml:space="preserve"> </w:t></w:r>';
-          bodyXml += '<w:p>' + effectivePPr + layoutMark(t, state) + selfRefRun + separator + runs + '</w:p>';
+          bodyXml += '<w:p>' + effectivePPr + selfRefRun + layoutMark(t, state) + separator + runs + '</w:p>';
         }
       } else {
         if (t.type === 'table') {
@@ -6272,8 +6323,9 @@ export async function convertMdToDocx(
   const unwritten = new Set<number>();
   for (const id of state.commentIdMap.values()) if (!commentsWritten.has(id)) unwritten.add(id);
   for (const { replyId } of state.replyRanges) if (!commentsWritten.has(replyId)) unwritten.add(replyId);
-  for (const entry of state.footnoteEntries) entry.bodyXml = withoutCommentMarkers(entry.bodyXml, unwritten);
-  let finalDocumentXml = withoutCommentMarkers(documentXmlWithRefs, unwritten);
+  const [noteHrefs, hrefs] = [state.noteRelationships, state.relationships].map(relationships => new Map([...relationships].map(([href, id]) => [id, href])));
+  for (const entry of state.footnoteEntries) entry.bodyXml = withLinkTexts(withoutCommentMarkers(entry.bodyXml, unwritten), state, noteHrefs);
+  let finalDocumentXml = withLinkTexts(withoutCommentMarkers(documentXmlWithRefs, unwritten), state, hrefs);
   if (actualFixedCount < state.rIdOffset) {
     const shift = state.rIdOffset - actualFixedCount;
     // Each generated hyperlink or picture tag carries one relationship.
@@ -6468,7 +6520,7 @@ export async function convertMdToDocx(
     pushAll(customProps, listIndentOverrideProps(state.listIndentOverrides));
     pushAll(customProps, listItemIndentOverrideProps(state.listItemIndentOverrides));
     pushAll(customProps, listBlankLineProps(state.listBlankLines));
-    pushAll(customProps, layoutProps(state));
+    pushAll(customProps, layoutProps(state, finalDocumentXml));
     pushAll(customProps, blockquoteGapProps(state.blockquoteGaps));
     pushAll(customProps, blockquotePreContentBlankLineProps(state.blockquotePreContentBlankLines));
     pushAll(customProps, blockquotePostContentBlankLineProps(state.blockquotePostContentBlankLines));
