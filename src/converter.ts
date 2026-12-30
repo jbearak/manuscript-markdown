@@ -11978,20 +11978,26 @@ function readCaptions(
     const caption: ContentItem[] = [];
     const onLabel = new Set<string>();
     let at = 0;
-    // The change that took in the space the separator ends with, whose other
-    // text can start with that space too, as where someone replaced ` Rates`
+    // The change that took in the space the separator ends with, as one of
+    // ` Rates`, until the text without that change has started. The space
+    // that text starts with is the separator's then, so it goes too, or, as
+    // one the change is before, into the change: `{-- Mean--} rate` is a
+    // separator's space and `{--Mean --}rate`.
     let spaced: RevisionInfo | undefined;
     const space = labelText.length + separator.trimEnd().length;
     for (let item of items) {
       if (item.type === 'text') {
         const from = at;
         at += item.text.length;
-        if (from < labelEnd && (hasFormatting(item.formatting) || item.href || item.revision && from < space)) return undefined;
+        if (from < space && (hasFormatting(item.formatting) || item.href || item.revision)) return undefined;
         if (from < labelEnd) spaced = item.revision;
-        else if (spaced) {
-          if (item.revision && item.revision.type !== spaced.type && !item.value) item = { ...item, text: item.text.replace(/^\s/, '') };
-          if (item.revision?.type !== spaced.type) spaced = undefined;
-          if (!item.text && !item.value && item.commentIds.size === 0) continue;
+        else if (spaced && item.text && item.revision?.type !== spaced.type) {
+          const text = item.value ? item.text : item.text.replace(/^\s/, '');
+          if (text !== item.text && !item.revision) caption.push({ ...item, text: item.text[0], href: undefined, revision: spaced });
+          // With no text left, no change either, but for a comment on it
+          item = { ...item, text, ...text ? {} : { revision: undefined } };
+          spaced = undefined;
+          if (!text && item.commentIds.size === 0) continue;
         }
         if (from < labelEnd) for (const id of item.commentIds) onLabel.add(id);
         // Or a value's with no text left, as one a coauthor deleted, or a
@@ -12001,6 +12007,7 @@ function readCaptions(
         return undefined;
       } else {
         caption.push(item);
+        if ((item as { revision?: RevisionInfo }).revision?.type !== spaced?.type) spaced = undefined;
       }
     }
     let citations = 0;

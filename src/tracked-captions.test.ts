@@ -64,7 +64,9 @@ describe('a change tracked in Word in a caption', () => {
     ['a word', deleted(' Rates') + added(' Counts') + run(' by age.'), '{~~Rates~>Counts~~} by age.'],
     ['a word, typed with no space', deleted(' Rates') + added('Counts') + run(' by age.'), '{~~Rates~>Counts~~} by age.'],
     ['all of its text', deleted(' Rates by age.') + added(' Counts'), '{~~Rates by age.~>Counts~~}'],
-    ['none', added(' Mean') + run(' Rates by age.'), '{++Mean++} Rates by age.'],
+    ['a word it deletes', deleted(' Rates') + run(' by age.'), '{--Rates --}by age.'],
+    ['a word it adds', added(' Mean') + run(' Rates by age.'), '{++Mean ++}Rates by age.'],
+    ['a word in bold', added(' Mean').replace('<w:r>', '<w:r><w:rPr><w:b/></w:rPr>') + run(' Rates by age.'), '{++**Mean** ++}Rates by age.'],
     ['the space alone', deleted(' ') + added(' ') + run('Rates by age.'), 'Rates by age.'],
   ])('one that takes in the space after the colon, and %s, is in the caption', async (_name, text, now) => {
     const { markdown } = await edited(xml => { const caption = captionWith(xml, 'Rates by age.'); return xml.replace(caption, () => caption.replace(/<w:r><w:t[^>]*>: (?:<\/w:t><\/w:r><w:r><w:t[^>]*>)?Rates by age\.<\/w:t><\/w:r>/, () => run(':') + text)); });
