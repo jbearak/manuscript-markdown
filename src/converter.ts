@@ -13402,9 +13402,9 @@ function resolveBareLinks(markdown: string, cell = false, beforeMath = false): s
   for (let k = count - 1; k >= 0; k--) {
     if (paperKnown) parts[4 * k + 4] = noteAsText(parts[4 * k + 4]);
     const [before, link, address, closer, after] = parts.slice(4 * k, 4 * k + 5);
-    // The text after it, to a space, or through the next link if there's none,
-    // but for who made a change there, which goes after the change
-    const text = after.replace(/\{\u0010[^\u0012]*\u0012\}/g, ''), space = text.search(/\s/); // eslint-disable-line no-control-regex
+    // The text after it, with who made a change where that will be, to a
+    // space, or through the next link if there's none
+    const text = placeRevisionHeaders(after), space = text.search(/\s/);
     let head = space >= 0 ? text.slice(0, space + 1)
       : k + 1 < count && nextHead !== undefined ? text + chosen[k + 1] + nextHead
         : k + 1 < count ? undefined : text;

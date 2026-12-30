@@ -210,10 +210,14 @@ describe('an edit in Word changes only what was edited', () => {
   });
 
   it('a comma deleted with changes tracked, after an address, where changes say who made them', async () => {
-    const paper = 'See https://e.com/b, y {++a++}{@Ann}.\n';
     const deleted = '<w:del w:id="901" w:author="Bo"><w:r><w:delText>,</w:delText></w:r></w:del>';
-    expect(await back(await edited(await toWord(paper), xml => xml.replace(/<w:r><w:t[^>]*>, y <\/w:t><\/w:r>/, () => deleted + '<w:r><w:t xml:space="preserve"> y </w:t></w:r>'))))
-      .toBe('See [https://e.com/b](https://e.com/b){--,--}{@Bo} y {++a++}{@Ann}.\n');
+    // Bare in the paper, and a link someone made in Word
+    for (const address of ['https://e.com/b', 'https://e.com']) for (const link of [address, '[here](' + address + ')']) {
+      const paper = await toWord('See ' + link + ', y {++a++}{@Ann}.\n');
+      expect(await back(await edited(paper, xml => (link === address ? xml : xml.replace(/<w:bookmark(?:Start|End) [^>]*>/g, '').replace('>here<', '>' + address + '<'))
+        .replace(/<w:r><w:t[^>]*>, y <\/w:t><\/w:r>/, () => deleted + '<w:r><w:t xml:space="preserve"> y </w:t></w:r>'))))
+        .toBe('See [' + address + '](' + address + '){--,--}{@Bo} y {++a++}{@Ann}.\n');
+    }
   });
 
   it('text added with changes tracked, before emphasis in other forms', async () => {
