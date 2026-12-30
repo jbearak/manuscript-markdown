@@ -1035,6 +1035,10 @@ export function noteDefinitionsIn(gap: string): string[] {
   return found;
 }
 
+/** The labels of the notes the layouts hold, as Word has none of them */
+export const heldNoteLabels = (layouts: DocumentLayout): string[] => [layouts.end, ...layouts.blocks.flatMap(block => [block.above, block.below])]
+  .flatMap(gap => gap?.includes(']:') ? noteDefinitionsIn(gap).map(definition => NOTE_DEFINITION.exec(definition)![1]) : []);
+
 /** The label of the note whose definition goes on `line` of a gap */
 export const notePlacedOn = (line: string): string | undefined => NOTE_PLACE.exec(line)?.[1];
 

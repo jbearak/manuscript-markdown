@@ -149,6 +149,8 @@ import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRe
 import { showsInEmphasis } from './nested-emphasis';
 import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isBlockLayout, isEmptyTarget, noteBlockLayouts, noteMarkName, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
+import { type CommentEntry as BaseCommentEntry, heldCommentsText, NOTE_COMMENTS_PROPERTY, NOTE_COMMENTS_WARNING, noteReferenceMarkName, withCommentsHeld, withRepliesPlaced } from './note-comments';
+import { emphasizedStyles, keepsAddressInWord, withEmphasisKept } from './word';
 import { keepsAddress, lineEndMarkName, linkTextName, savedAddress, trackedMarkName } from './libreoffice';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
@@ -610,6 +612,10 @@ export interface DocxGenState {
   commentBodiesById?: ReadonlyMap<string, MdRun>;
   /** The IDs of the comments a range starts of, in the body or a note */
   rangedComments?: ReadonlySet<string>;
+  // The notes only other notes refer to, which Word can't have
+  heldNotes?: Set<string>;
+  // The IDs of the comments whose range or text is in one
+  heldCommentIds?: Set<string>;
   relationships: Map<string, string>; // URL -> rId
   nextRId: number;
   rIdOffset: number; // reserved rIds for fixed relationships (styles, numbering, comments, theme, settings)
@@ -820,14 +826,7 @@ function settleTableIdentities(state: DocxGenState, final: (xml: string) => stri
   state.tableRecords = [];
 }
 
-interface CommentEntry {
-  id: number;
-  author: string;
-  date: string;
-  text: string;
-  paraId: string;            // generated 8-hex-char ID
-  parentParaId?: string;     // set for replies
-  resolved?: true;           // its thread is marked resolved
+interface CommentEntry extends BaseCommentEntry {
   layout?: CommentLayout;    // how the paper writes it (see DocumentLayout.comments)
 }
 
@@ -1373,10 +1372,13 @@ function withNoteNumbers(xml: string, numbers: ReadonlyMap<number, string>, numb
 function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition' | 'deletion'): string {
   const label = run.footnoteLabel || '';
   // A reference needs a matching note (ISO/IEC 29500-1 §§17.11.7,
-  // 17.11.14). Keep a missing one as text, as the preview does.
-  if (state.missingNoteLabels?.has(label)) {
+  // 17.11.14). Keep a missing one as text, as the preview does, and one to a
+  // note Word can't have, with a mark that says it's one (see
+  // putBackReferences).
+  const isHeld = !!state.heldNotes?.has(label);
+  if (isHeld || state.missingNoteLabels?.has(label)) {
     const text = '[^' + label + ']';
-    return '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + (revision === 'deletion' ? delText(text) : wt(text)) + '</w:r>';
+    return (isHeld ? markXml(noteReferenceMarkName(state.layouts!.marks++), state) : '') + '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + (revision === 'deletion' ? delText(text) : wt(text)) + '</w:r>';
   }
   let noteId = state.footnoteLabelToId.get(label);
   if (noteId === undefined) {
@@ -1764,6 +1766,16 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
   markCitationSpaces(inputRuns);
   let xml = '';
   let beside = -1, besideFrom = 0;
+  // A comment's body that no range in the file has its ID for, which import
+  // writes only from a mark, and the last on a line of its own after the text,
+  // where the others before it get one too, to stay in order. A paragraph of
+  // bodies alone, which Word doesn't get, is written whole instead.
+  const isUnranged = (run: MdRun): boolean => !!state.rangedComments && !state.rangedComments.has(run.commentId || '');
+  const isLine = (run: MdRun): boolean => run.type === 'comment_body_with_id' && !run.inPlace && !run.ownParagraph;
+  let lastUnranged = -1;
+  if (state.rangedComments && !inputRuns.every(isLine)) inputRuns.forEach((run, k) => {
+    if (isLine(run) && isUnranged(run)) lastUnranged = k;
+  });
   // After the text of a link that goes nowhere, which Word has no link for
   let nowhere: { end: number; tail: string; within: number } | undefined;
   // With the formatting only its text is in, or all it's in beside what's no text
@@ -2072,9 +2084,9 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
     } else if (run.type === 'comment_body_with_id') {
       const numericId = state.commentIdMap.get(run.commentId || '');
       // Where it is, or itself, where no range has its ID
-      if (run.inPlace) {
-        const [before, after] = run.inPlace, unranged = state.rangedComments && !state.rangedComments.has(run.commentId || '');
-        const written = !unranged ? '{#' + run.commentId + '>>}' : run.consecutiveReplies ? undefined : run.source;
+      const place = run.inPlace ?? (ri <= lastUnranged && isLine(run) ? ['\n', ''] : undefined);
+      if (place) {
+        const [before, after] = place, written = !isUnranged(run) ? '{#' + run.commentId + '>>}' : run.source;
         if (written && (numericId === undefined || !hasCommentWithId(state.comments, numericId))) xml += writtenMark(JSON.stringify([before, written, after]), state, strayMarkName);
       }
       if (numericId === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
@@ -2104,6 +2116,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
 function addIdCommentBody(run: MdRun, state: DocxGenState): void {
   const mdId = run.commentId || '';
   const numericId = state.commentIdMap.get(mdId);
+  if (numericId === undefined && state.heldCommentIds?.has(mdId)) return;
   if (numericId === undefined) {
     state.warnings.push(`Comment body {#${mdId}>>...<<} has no matching range markers {#${mdId}}...{/${mdId}}`);
     return;
@@ -2949,6 +2962,15 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
     + '</w:p>';
 }
 
+// Comments on nothing, which a paragraph starts with
+const POINTS = /^(?:<w:commentRangeStart [^>]*\/><w:commentRangeEnd [^>]*\/><w:r><w:rPr><w:rStyle w:val="CommentReference"\/><\/w:rPr><w:commentReference [^>]*\/><\/w:r>)+/;
+/** A paragraph's `runs` after its `mark`, which is after any comment on
+ *  nothing they start with, as Word and LibreOffice drop one before that */
+function withMark(mark: string, runs: string): string {
+  const points = mark && runs.startsWith('<w:commentRangeStart') ? POINTS.exec(runs)?.[0] ?? '' : '';
+  return points + mark + runs.slice(points.length);
+}
+
 /** The mark of a block's layout, at the start of its paragraph (see
  *  block-layout.ts) */
 function layoutMark({ layout }: Pick<MdToken, 'layout'>, state: DocxGenState, nameOf = layoutMarkName): string {
@@ -2975,22 +2997,25 @@ function writtenMark(text: string, state: DocxGenState, nameOf = writtenMarkName
   return markXml(nameOf(index, state.layouts.marks++), state);
 }
 
+const isKept = (address: string): boolean => keepsAddress(address) && keepsAddressInWord(address);
 /** Whether import would write the destination of a link, of `run`, its
- *  first, otherwise, as it is or as LibreOffice saves it */
+ *  first, otherwise, as it is or as LibreOffice or Word saves it */
 const isLinkRewritten = (run: MdRun): boolean => run.href !== undefined
-  && !!(run.linkTail !== BARE_TARGET || !keepsAddress(run.href) || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
-  && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href || !keepsAddress(run.href));
+  && !!(run.linkTail !== BARE_TARGET || !isKept(run.href) || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
+  && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href || !isKept(run.href));
 
 /** The mark before that link, but not before a reference to a definition the
  *  layouts don't hold, which import has nowhere to write. One after a link
  *  with a mark, to a file or page of the same name, has its own too, as
  *  LibreOffice can write the two addresses the same: were that one deleted,
- *  its mark, left behind, would be this one's. */
+ *  its mark, left behind, would be this one's. An <a> in an HTML table has an
+ *  address alone, and a mark where Word or LibreOffice writes that otherwise. */
 function linkMark(run: MdRun, state: DocxGenState): string {
-  if (!state.layouts || run.linkTail === undefined || run.linkDefinition !== undefined && !state.layouts.definitions.has(run.linkDefinition)) return '';
+  const tail = run.linkTail ?? (run.href !== undefined && !isKept(run.href) ? linkTailAsImported(run.href) : undefined);
+  if (!state.layouts || tail === undefined || run.linkDefinition !== undefined && !state.layouts.definitions.has(run.linkDefinition)) return '';
   const address = '(' + savedAddress(run.href ?? '', undefined).replace(/^.*\/(?=.)/s, ''), isMarked = isLinkRewritten(run) || state.layouts.marked.has(address);
   if (isMarked) state.layouts.marked.add(address);
-  return isMarked ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
+  return isMarked ? writtenMark(JSON.stringify([tail, run.href, ...namesByText(tail) ? [run.linkDefinition] : []]), state) : '';
 }
 
 // Where bookmarks, comments and changes start or end, and what's after a link
@@ -3290,7 +3315,7 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
   if (token.type !== 'heading') pPr = withParagraphMarkRevision(pPr, paragraphMarkRevision(token, state, options));
   let xml = omitEmptyAlertLead
     ? ''
-    : '<w:p>' + pPr + layoutMark(token, state) + alertPrefix + taskPrefix + runs + '</w:p>';
+    : '<w:p>' + pPr + withMark(layoutMark(token, state), alertPrefix + taskPrefix + runs) + '</w:p>';
 
   // Blockquote spacer paragraphs: exact-height empty paragraphs with an
   // inline left border (no pStyle, so the converter ignores them).  The left
@@ -3384,6 +3409,11 @@ function tableRunRPr(state: DocxGenState, run?: MdRun): string | undefined {
   return font + state.tableRunRPrExtra || undefined;
 }
 
+// After a cell's w:jc of left, which Word leaves out as it's what one has with
+// none: its lines' text on their baseline, as it is with none, which Word keeps
+const LEFT_KEPT = '<w:textAlignment w:val="baseline"/>';
+const NO_HEADER_ROW = '<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="0"/>';
+
 export function generateTable(token: MdToken, state: DocxGenState, options?: MdToDocxOptions, bibEntries?: Map<string, BibtexEntry>, citeprocEngine?: CiteprocEngine): string {
   if (!token.rows) return '';
 
@@ -3468,7 +3498,8 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
   // tblLook's firstRow, which import reads as a header first row, goes only
   // on a table whose first row is one: a <th> row after a <td> row is the
   // only header row. Word repeats only leading header rows, but a later
-  // row's tblHeader stays in the file
+  // row's tblHeader stays in the file. Word gives a table with no tblLook one
+  // with firstRow when it saves it, so another says it has none
   const firstRowIsHeader = !!token.rows[0]?.header;
 
   // Resolve border style: default is 'horizontal'
@@ -3506,7 +3537,7 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
     : '<w:tblW w:w="0" w:type="auto"/>';
   // tblPr element order: tblW before tblBorders (Word normalizes out-of-order).
   // Omit default left/right cell margins (108 dxa) — Word strips these as defaults.
-  xml += '<w:tblPr>' + tblW + tblBorders + tblLayout + '<w:tblCellMar><w:top w:w="36" w:type="dxa"/><w:bottom w:w="36" w:type="dxa"/></w:tblCellMar>' + (firstRowIsHeader ? '<w:tblLook w:val="0020" w:firstRow="1"/>' : '') + '</w:tblPr>';
+  xml += '<w:tblPr>' + tblW + tblBorders + tblLayout + '<w:tblCellMar><w:top w:w="36" w:type="dxa"/><w:bottom w:w="36" w:type="dxa"/></w:tblCellMar>' + (firstRowIsHeader ? '<w:tblLook w:val="0020" w:firstRow="1"/>' : NO_HEADER_ROW) + '</w:tblPr>';
 
   // Emit tblGrid (required when widths or spans are present).
   // Include w:w in dxa on each gridCol so Word Online can size columns correctly;
@@ -3624,7 +3655,7 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
       const cellRuns = withoutCommentBodyLines(row.header ? cell.runs.map(run => boldHeaderRun(run)) : cell.runs, true);
       // The column's or cell's alignment, which jc sets after spacing
       const cellPPr = cell.align
-        ? tablePPr.replace(spacingZero, spacingZero + '<w:jc w:val="' + cell.align + '"/>')
+        ? tablePPr.replace(spacingZero, spacingZero + '<w:jc w:val="' + cell.align + '"/>' + (cell.align === 'left' && state.layouts ? LEFT_KEPT : ''))
         : tablePPr;
       // An HTML cell's paragraphs, each a paragraph of the Word cell
       let paragraphRuns: MdRun[] = [];
@@ -3749,7 +3780,7 @@ function authorInitials(author: string): string {
  * Without these, OneDrive's co-authoring processor rewrites the file and strips
  * paraIdParent, destroying threading.  See settingsXml() for details.
  */
-function commentsXml(comments: CommentEntry[]): string {
+export function commentsXml(comments: readonly BaseCommentEntry[]): string {
   let xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   xml += '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14 w15 w16cid">';
   for (const c of comments) {
@@ -3804,7 +3835,7 @@ function endnotesXml(entries: FootnoteEntry[]): string {
 }
 const RESOLVED_REPLY_WARNING = 'A {x} before a reply was ignored: Word resolves a whole thread, so put {x} before the thread\'s first comment.';
 
-function commentsExtendedXml(comments: CommentEntry[]): string {
+export function commentsExtendedXml(comments: readonly BaseCommentEntry[]): string {
   let xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   xml += '<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w15">';
   // Word marks each reply of a resolved comment done with it. A reply comes
@@ -6082,6 +6113,9 @@ export async function convertMdToDocx(
   // note is made, so that a comment's range in one registers before its
   // body in another, whatever their order, and a range's markers know
   // whether a body of their ID is anywhere (see commentBodiesById).
+  // Whether what Word can't have in a note is kept from it, in marks import writes back
+  const holdsInNotes = !!state.layouts && format !== 'pdf';
+  let heldInNotes: string | undefined;
   const noteQueue = [...footnoteDefs.keys()].filter(label => firstReferences.has(label))
     .sort((a, b) => compareNoteLabels(a, b) || firstReferences.get(a)! - firstReferences.get(b)!);
   const queuedNotes = new Set(noteQueue);
@@ -6096,11 +6130,24 @@ export async function convertMdToDocx(
     for (const item of reachedIn(noteBody, { inNoteBody: true })) {
       if (!('label' in item)) continue;
       if (!footnoteDefs.has(item.label)) missingNoteLabels.add(item.label);
+      else if (!queuedNotes.has(item.label) && holdsInNotes) (state.heldNotes ??= new Set()).add(item.label);
       else if (!queuedNotes.has(item.label)) {
         queuedNotes.add(item.label);
         noteQueue.push(item.label);
       }
     }
+  }
+  // And the notes that only such notes refer to
+  for (const label of state.heldNotes ?? []) {
+    const noteBody = parseMd(footnoteDefs.get(label)!, [], frontmatter.breaks ?? false, noteSources.get(label)!, linkDefinitionsOf.get(tokens), undefined, true), ids = state.heldCommentIds ??= new Set();
+    for (const id of commentBodiesIn(noteBody, state, new Map(), undefined, ids).keys()) ids.add(id);
+    for (const item of reachedIn(noteBody, { inNoteBody: true })) {
+      if ('label' in item && footnoteDefs.has(item.label) && !queuedNotes.has(item.label)) state.heldNotes!.add(item.label);
+    }
+  }
+  if (state.heldNotes) {
+    const labels = [...state.heldNotes].map(label => '[^' + label + ']'), them = labels.length > 1 ? 'them' : 'it';
+    warnOfWord(state, 'Word can\'t hold a note in a note, so your coauthors won\'t see ' + labels.join(', ') + ', which only other notes refer to. Refer to ' + them + ' in the text to have ' + them + ' in Word.');
   }
   // Word has a style with no formatting for one the frontmatter doesn't
   // define, as it takes off a paragraph one it doesn't know
@@ -6252,7 +6299,7 @@ export async function convertMdToDocx(
           state.tableIndex++;
         } else {
           const runs = generateRuns(withoutCommentBodyLines(t.runs), state, options, bibEntries, citeprocEngine);
-          bodyXml += '<w:p>' + effectivePPr + layoutMark(t, state) + runs + '</w:p>';
+          bodyXml += '<w:p>' + effectivePPr + withMark(layoutMark(t, state), runs) + '</w:p>';
         }
       }
     }
@@ -6265,7 +6312,7 @@ export async function convertMdToDocx(
   }
   state.noteSectionLandscape = undefined;
   for (const label of footnoteDefs.keys()) {
-    if (!madeNotes.has(label)) state.warnings.push(`Footnote definition [^${label}] has no matching reference in the document.`);
+    if (!madeNotes.has(label) && !state.heldNotes?.has(label)) state.warnings.push(`Footnote definition [^${label}] has no matching reference in the document.`);
   }
   // A note made before a later one cross-referenced it, as the order can
   // put it, takes its bookmark now, which the reference points to
@@ -6279,7 +6326,9 @@ export async function convertMdToDocx(
 
   // Each cross-reference's field, to its caption, now that the captions
   // are known, and the tables' identities, with the fields in them
-  const documentXmlWithRefs = withCrossRefs(documentXml, state);
+  const repliesTo = new Map<number, number[]>();
+  if (holdsInNotes && state.footnoteEntries.length > 0) for (const { parentId, replyId } of state.replyRanges) (repliesTo.get(parentId) ?? repliesTo.set(parentId, []).get(parentId)!).push(replyId);
+  const documentXmlWithRefs = withRepliesPlaced(withCrossRefs(documentXml, state), repliesTo);
   for (const entry of state.footnoteEntries) entry.bodyXml = withCrossRefs(entry.bodyXml, state);
   settleTableIdentities(state, xml => withCrossRefs(xml, state));
   settleQuoteStarts(state, xml => withCrossRefs(xml, state));
@@ -6291,10 +6340,18 @@ export async function convertMdToDocx(
 
   // Word gets the comments' part where it gets a comment, which a range
   // whose ID has no body doesn't give it (see prescanCommentIds)
-  state.hasComments = state.comments.length > 0;
+  // Nor one in a note, which Word can't have (see note-comments.ts)
+  const inText = new Set(holdsInNotes ? Array.from(documentXmlWithRefs.matchAll(/<w:commentReference w:id="(\d+)"/g), ([, id]) => Number(id)) : state.comments.map(({ id }) => id));
+  const inNotes = new Set(holdsInNotes ? state.footnoteEntries.flatMap(({ bodyXml }) => Array.from(bodyXml.matchAll(/<w:commentReference w:id="(\d+)"/g), ([, id]) => Number(id))) : []);
+  const threads = new Set(state.comments.filter(({ id }) => inNotes.has(id) && !inText.has(id)).map(({ paraId }) => paraId));
+  // With the replies to those, which can have no place of their own
+  const isHeld = ({ id, paraId, parentParaId }: CommentEntry) => threads.has(paraId) || !inText.has(id) && threads.has(parentParaId ?? '');
+  const noteComments = state.comments.filter(isHeld), wordComments = state.comments.filter(comment => !isHeld(comment));
+  if (noteComments.length > 0) warnOfWord(state, NOTE_COMMENTS_WARNING);
+  state.hasComments = wordComments.length > 0;
   // One with a date has it in UTC there, as by w:date Word means the
   // writer's local time
-  const hasCommentsExtended = state.hasComments && state.comments.some(c => c.parentParaId || c.resolved || c.date);
+  const hasCommentsExtended = state.hasComments && wordComments.some(c => c.parentParaId || c.resolved || c.date);
   const hasThreadedComments = hasCommentsExtended;
   const hasCommentsIds = hasThreadedComments;
   const hasCommentsExtensible = hasThreadedComments;
@@ -6329,6 +6386,11 @@ export async function convertMdToDocx(
   for (const { replyId } of state.replyRanges) if (!commentsWritten.has(replyId)) unwritten.add(replyId);
   const [noteHrefs, hrefs] = [state.noteRelationships, state.relationships].map(relationships => new Map([...relationships].map(([href, id]) => [id, href])));
   for (const entry of state.footnoteEntries) entry.bodyXml = withLinkTexts(withoutCommentMarkers(entry.bodyXml, unwritten), state, noteHrefs);
+  if (holdsInNotes) {
+    const both = wordComments.filter(({ id }) => inNotes.has(id));
+    if (noteComments.length + both.length > 0) heldInNotes = heldCommentsText(noteComments, both);
+    for (const entry of state.footnoteEntries) entry.bodyXml = withCommentsHeld(entry.bodyXml, () => state.nextBookmarkId++, () => state.layouts!.marks++);
+  }
   let finalDocumentXml = withLinkTexts(withoutCommentMarkers(documentXmlWithRefs, unwritten), state, hrefs);
   if (actualFixedCount < state.rIdOffset) {
     const shift = state.rIdOffset - actualFixedCount;
@@ -6450,18 +6512,18 @@ export async function convertMdToDocx(
   }
 
   if (state.hasComments) {
-    zip.file('word/comments.xml', withTemplateStyleIds(commentsXml(state.comments), templateIds));
+    zip.file('word/comments.xml', withTemplateStyleIds(commentsXml(wordComments), templateIds));
     if (hasCommentsExtended) {
-      zip.file('word/commentsExtended.xml', commentsExtendedXml(state.comments));
+      zip.file('word/commentsExtended.xml', commentsExtendedXml(wordComments));
     }
     if (hasCommentsIds) {
-      zip.file('word/commentsIds.xml', commentsIdsXml(state.comments));
+      zip.file('word/commentsIds.xml', commentsIdsXml(wordComments));
     }
     if (hasCommentsExtensible) {
-      zip.file('word/commentsExtensible.xml', commentsExtensibleXml(state.comments));
+      zip.file('word/commentsExtensible.xml', commentsExtensibleXml(wordComments));
     }
     if (hasPeople) {
-      zip.file('word/people.xml', peopleXml(state.comments));
+      zip.file('word/people.xml', peopleXml(wordComments));
     }
   }
 
@@ -6525,6 +6587,7 @@ export async function convertMdToDocx(
     pushAll(customProps, listItemIndentOverrideProps(state.listItemIndentOverrides));
     pushAll(customProps, listBlankLineProps(state.listBlankLines));
     pushAll(customProps, layoutProps(state, finalDocumentXml));
+    if (heldInNotes) pushAll(customProps, chunkCustomProps(NOTE_COMMENTS_PROPERTY, heldInNotes, 4000));
     pushAll(customProps, blockquoteGapProps(state.blockquoteGaps));
     pushAll(customProps, blockquotePreContentBlankLineProps(state.blockquotePreContentBlankLines));
     pushAll(customProps, blockquotePostContentBlankLineProps(state.blockquotePostContentBlankLines));
@@ -6688,7 +6751,7 @@ export async function convertMdToDocx(
       state.warnings.push('The label {' + mdId + '} labels no ' + (mdId.startsWith('#fig-')
         ? 'figure: a label goes right after an image alone in its paragraph, as ![Caption](map.png){' + mdId + '}'
         : 'table: a label ends a paragraph right after a table at the top level that starts with a colon, as : Caption {' + mdId + '}') + '. Word gets no label there.');
-    } else if (!hasCommentWithId(state.comments, numericId)) {
+    } else if (!hasCommentWithId(state.comments, numericId) && !state.heldCommentIds?.has(mdId)) {
       state.warnings.push(`Comment range markers {#${mdId}}...{/${mdId}} exist without corresponding body {#${mdId}>>...<<}`);
     }
   }
@@ -6740,6 +6803,14 @@ export async function convertMdToDocx(
       const xml = decodeXml(await partBytes(zip.file(path)!));
       const referring = withStyleReferences(xml, (id, type) => styleIdsOnce.get(type + ' ' + id));
       if (referring !== xml) zip.file(path, asUtf8(referring));
+    }
+  }
+
+  if (state.layouts && format === 'docx') {
+    const emphasized = emphasizedStyles(await zip.file('word/styles.xml')!.async('string'));
+    for (const path of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
+      const xml = await zip.file(path)?.async('string');
+      if (xml) zip.file(path, withEmphasisKept(xml, emphasized));
     }
   }
 

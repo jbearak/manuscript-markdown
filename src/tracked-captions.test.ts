@@ -199,7 +199,7 @@ describe('a caption with CriticMarkup', () => {
   test('is tracked in Word, with the figure\'s alt text as it was before', async () => {
     const xml = await documentOf((await toWord(FIGURE)).docx), caption = captionWith(xml, 'Rates ');
     expect(caption.match(/<w:(?:ins|del) /g)).toHaveLength(5);
-    expect(caption).toMatch(/<w:ins [^>]*><w:r><w:rPr><w:i\/><\/w:rPr><w:t>for<\/w:t><\/w:r><\/w:ins>/);
+    expect(caption).toMatch(/<w:ins [^>]*><w:r><w:rPr><w:i\/><w:iCs w:val="0"\/><\/w:rPr><w:t>for<\/w:t><\/w:r><\/w:ins>/);
     expect(xml).toContain('descr="Rates of old years, x."');
     expect(renderWithPlugin(FIGURE)).toContain('alt="Rates of old years, ."');
     // In a highlight too

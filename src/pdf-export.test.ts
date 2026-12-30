@@ -1672,7 +1672,7 @@ describe('footnote numbering', () => {
     it('draws ' + (endnotes ? 'endnotes' : 'footnotes') + ' reached only through another note, once each', async () => {
       const md = (endnotes ? '---\nnotes: endnotes\n---\n\n' : '') + 'Mark alpha[^a].\n\n'
         + '[^a]: Note alpha. Mark bravo[^b].\n[^b]: Note bravo. Mark charlie[^c].\n[^c]: Note charlie. Mark alpha[^a].\n';
-      const { pages } = await noteMarks((await convertMdToDocx(md)).docx);
+      const { pages } = await noteMarks((await convertMdToDocx(md, { format: 'pdf' })).docx);
       const names = endnotes ? ['alpha:i', 'bravo:ii', 'charlie:iii'] : ['alpha:1', 'bravo:2', 'charlie:3'];
       expect(pages).toEqual([{ body: [...names, names[0]], notes: names }]);
     });

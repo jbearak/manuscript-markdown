@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
-import { readFileSync } from 'fs';
 import JSZip from 'jszip';
 import { join } from 'path';
 import { convertDocx } from './converter';
@@ -10,6 +9,7 @@ import { emphasisWriter } from './emphasis-forms';
 import { fastestRunAsync, GROWTH_LIMIT, growthOverSixteenfoldAsync } from './test-timing';
 import { blockPairs } from '../test/block-pairs';
 import { randomPaper } from '../test/random-paper';
+import { casesByTopic } from '../test/round-trip';
 import { blocksOf, wordEdits, wordsShown } from '../test/word-edits';
 
 // A paper that goes to Word and comes back with nothing changed there is the
@@ -39,10 +39,7 @@ async function edited(docx: Uint8Array, change: (xml: string) => string, path = 
 
 /** The cases of a fixture, by topic. A line is a paper, whose line ends are
  *  \n, and tabs ⇥. */
-const topics = readFileSync(join(__dirname, '../test/fixtures/round-trip-cases.txt'), 'utf-8').split(/^#: /m).slice(1).map(text => {
-  const [topic, ...lines] = text.split('\n');
-  return [topic, lines.filter(line => line).map(line => line.replace(/\\n/g, '\n').replace(/⇥/g, '\t'))] as const;
-});
+const topics = casesByTopic();
 
 /** Those of `papers` that come back otherwise, each with what came back */
 async function changed(papers: readonly string[]): Promise<Array<{ paper: string; came: string }>> {
@@ -251,7 +248,6 @@ describe('an edit in Word changes only what was edited', () => {
     ['whose text is after the paragraph', 'Text {#1}rates{/1} more {==a b==}{>>One<<}.\n\n{#1>>Gone<<}\n\nTwo.\n', 'Text rates more {==a b==}{>>One<<}.\n\nTwo.\n'],
     ['whose text is before another\'s', 'Text {#a}rates{/a} more {#b}of{/b}.\n\n{#a>>Gone<<} {#b>>Kept<<}\n\nTwo.\n', 'Text rates more {#b}of{/b}.\n\n{#b>>Kept<<}\n\nTwo.\n'],
     ['whose text is in a quote', '> Text {#a}rates{/a}.\n>\n> {#a>>Gone<<}\n>\n> Two.\n', '> Text rates.\n>\n> Two.\n'],
-    ['whose text is in a note', 'Text.[^1]\n\n[^1]: A {#a}b{/a}.\n\n    {#a>>Gone<<}\n\n    More.\n', 'Text.[^1]\n\n[^1]: A b.\n\n    More.\n'],
     ['whose text is over another\'s', 'Text {#a}rates{/a} more {#b}of{/b}.\n\n{#a>>Gone<<}\n{#b>>Kept<<}\n\nTwo.\n', 'Text rates more {#b}of{/b}.\n\n{#b>>Kept<<}\n\nTwo.\n'],
   ])('a comment deleted, %s', async (_name, before, after) => {
     // The first, after which Word numbers the others again

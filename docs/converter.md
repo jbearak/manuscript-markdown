@@ -28,7 +28,7 @@ The [CLI](cli.md) offers the same conversion directions. For a paper in sections
 
 ## What a round trip changes
 
-Export a paper to Word and import that file with nothing changed in it, and every file comes back exactly as it was: the paper, its sections and its bibliography. Git shows no change.
+Export a paper to Word and import that file with nothing changed in it, and every file comes back exactly as it was: the paper, its sections and its bibliography. Git shows no change. That holds however often someone opens and saves it in Word, under its own name or another.
 
 If a coauthor edits the Word file, Git shows their edits. A paragraph where they changed one word keeps its line breaks and the rest of its Markdown. That includes what Word has no place for, such as where your lines end, `*` or `-` for a bullet, `_` or `*` for italics, the spacing of a table's columns, and `\widehat` rather than `\hat`.
 
@@ -41,16 +41,31 @@ Some Word files come back in import's own style, which can make a large differen
 
 A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold. In a few places import adds a backslash that Markdown doesn't need, as in `> [!NOTE] \- text`. A tag left open, as `<sub>` with no `</sub>`, comes back closed, and a tracked change inside another change or a `==highlight==` can come back beside it.
 
+### Files saved in Word
+
+Word rewrites much of a file when it saves one, even with no edits: it writes links to files from the disk's root, makes equations in headings bold, drops left alignment, and joins two tracked changes with nothing between them. Import puts these back where nobody edited them.
+
+Some things Word can't keep:
+
+- **Comments in notes**: Word can't hold a comment in a footnote or an endnote. Export warns, and keeps it hidden in the Word file, so your coauthors don't see it but import brings it back, where its text now is. To show it to them, put it on the text that has the note.
+- **Notes in notes**: Word can't hold a note in a note either. Export warns, and where only other notes refer to a note, your coauthors see the reference as text, as `[^2]`, and not the note. Import brings both back, unless they change that text.
+- **Links to files**: Word writes the whole path of a linked file, and import puts back yours. It tells yours from one someone changed by the folder most of them are in. So in a paper with only one such link, it keeps yours where someone points that at a file of the same name in another folder. Where as many links are in another folder as in yours, as when someone changes one of two, both come back with the whole path.
+- **Comments on deleted text**: when someone deletes all the text a comment is on, Word deletes the comment too.
+- **Two comments on the same words**: they can come back in the other order, as `{#2}{#1}rates{/1}{/2}` for `{#1}{#2}rates{/1}{/2}`.
+- **Lists that start at 0, with a template**: once someone has saved the file in Word twice, they start at 1, in Word too.
+- **Equations in a link in a note**: once someone has saved the file in Word twice, their letters are upright, so `$x$` comes back as `$\mathrm{x}$`.
+- **A first paragraph that starts with a comment on nothing**: once someone has saved the file in Word twice, import no longer knows how you wrote its line breaks, so two spaces at a line's end come back as a `\`.
+
 ### Files saved in LibreOffice
 
 LibreOffice rewrites much of a Word file when it saves one, even with no edits: it renumbers comments, drops the bold, spacing and alignment of equations, changes how links are written and leaves citations out of the tracked changes they're in. Import puts these back where nobody edited them, so a paper that someone opens and saves in LibreOffice comes back as it was, and one they edit comes back with their edits.
 
 Some things it loses for good:
 
-- **Comments in notes**: LibreOffice can't open a Word file with a comment in a footnote or an endnote. Move the comment to the text before you send the file.
-- **Notes after the first**: a table that ends one comes back without its label.
+- **Notes after the first**: a table that ends one comes back without its label, and one that starts one as the text of its first cell.
 - **Notes after the first, in some languages**: LibreOffice renames the bookmarks in these notes each time it opens a file. In Italian, Catalan, Galician, Occitan and Slovenian, the names no longer say what they did once someone has opened and saved the file several times, and in Greek once they have at all. Import then can't tell how the paper wrote some of what's in the notes, as the spaces in `$x  +  y$` or the label in `[a link][label]`, or, where someone also added, copied or moved a note, which note is which.
 - **Copied notes**: a copy of a note that someone pastes right before the note itself can take its label, and what refers to it, once someone has opened and saved the file there several times.
+- **Comments that end a note**: text someone types right after one comes back in the comment's range.
 - **Comments that end in or right before a deletion**: when LibreOffice opens a file it saved before, it shows all the text of such a comment as deleted, and saves it so.
 - **A rule or a display equation right before a change of page orientation**: when LibreOffice opens a file it saved before, it drops the rule, and joins the equation to the paragraph after it.
 - **Paragraphs that start with a comment on nothing**: it drops the bookmark that says how many blank lines are above one, so it comes back with one.

@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from 'fs';
-import { basename, dirname, resolve } from 'path';
+import { basename, dirname, join, resolve } from 'path';
 import { convertDocx } from '../src/converter';
 import { convertMdToDocx } from '../src/md-to-docx';
 import { type EmbedResolver, markdownSectionsOf } from '../src/embed-preprocess';
@@ -12,6 +12,12 @@ const read = (file: string): Uint8Array | null => {
   try { return statSync(file).isFile() ? new Uint8Array(readFileSync(file)) : null; } catch { return null; }
 };
 const embedResolver: EmbedResolver = { resolveRelative: (from, path) => resolve(dirname(from), path), readFile: read };
+
+/** The short papers of test/fixtures/round-trip-cases.txt, by topic */
+export const casesByTopic = (): Array<readonly [topic: string, papers: string[]]> => readFileSync(join(__dirname, 'fixtures/round-trip-cases.txt'), 'utf-8').split(/^#: /m).slice(1).map(text => {
+  const [topic, ...lines] = text.split('\n');
+  return [topic, lines.filter(line => line).map(line => line.replace(/\\n/g, '\n').replace(/⇥/g, '\t'))] as const;
+});
 
 /** What came back of a file that didn't */
 export const NOT_BACK = '\0';

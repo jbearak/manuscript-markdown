@@ -11,7 +11,11 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
-import { asExported, codeLookOf, copiesOf, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
+import { asExported, codeLookOf, copiesOf, type ExportedEquation, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
+import { resolveBasedOn } from './based-on';
+import { hyperlinkField } from './hyperlink-field';
+import { emphasizedStyles, isWord, putCommentsInCells, undoWord, wordAddresses } from './word';
+import { heldComments, heldNoteOf, NOTE_COMMENTS_PROPERTY, putBackComments, putBackLateMarks, putBackReferences, withElementsOf } from './note-comments';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -43,9 +47,9 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText, generateMathXml } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, commentsExtendedXml, commentsXml, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
-import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textForms, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
+import { writtenLabels, AFTER_TEXT, heldNoteLabels, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textForms, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
 import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks, withReferencesByText } from './link-forms';
@@ -2123,62 +2127,6 @@ export function wordIgnoresStyle(element: string): boolean {
   return STYLES_WORD_IGNORES.has((tag === undefined ? '' : xmlAttribute(tag, 'w:styleId') ?? '').toLowerCase());
 }
 
-/**
- * Each style's value along its w:basedOn chain, as a style shows what it
- * doesn't set from the style it's based on: `combine(base's, own)`, from
- * the chain's far end, which `none` starts. A chain ends at a style `styles`
- * doesn't have, or where it comes back around to a style on it, as Word
- * doesn't write but a document can hold, so each style of such a loop has
- * the others from the one it's based on around to the one based on it.
- * `combine` must group as `{ ...a, ...b }` does, so that its result for a
- * run of styles is the same however it's taken. Each style is read once,
- * from its base's value, so that a chain of any length takes time in
- * proportion to its styles.
- */
-function resolveBasedOn<S extends { basedOn: string }, T>(styles: Map<string, S>, own: (style: S) => T, combine: (base: T, own: T) => T, none: T): Map<string, T> {
-  const resolved = new Map<string, T>();
-  const ownOf = (id: string) => own(styles.get(id)!);
-  for (const start of styles.keys()) {
-    // The styles from this one to one read already, or to the chain's end
-    const path: string[] = [];
-    const onPath = new Map<string, number>();
-    let base = none;
-    for (let id = start; ;) {
-      const known = resolved.get(id);
-      if (known !== undefined) {
-        base = known;
-        break;
-      }
-      const style = styles.get(id);
-      if (style === undefined) break;
-      const loopsAt = onPath.get(id);
-      if (loopsAt !== undefined) {
-        // A loop, c0 to ck-1, each based on the next and the last on c0:
-        // ci shows ci-1 down to c0, then ck-1 down to ci, each over the last
-        const loop = path.splice(loopsAt);
-        const last = new Array<T>(loop.length + 1);
-        last[loop.length] = none;
-        for (let i = loop.length - 1; i >= 0; i--) last[i] = combine(last[i + 1], ownOf(loop[i]));
-        let first = none;
-        for (let i = 0; i < loop.length; i++) {
-          resolved.set(loop[i], combine(first, last[i]));
-          first = combine(ownOf(loop[i]), first);
-        }
-        base = resolved.get(loop[0])!;
-        break;
-      }
-      onPath.set(id, path.length);
-      path.push(id);
-      id = style.basedOn;
-    }
-    for (let i = path.length - 1; i >= 0; i--) {
-      base = combine(base, ownOf(path[i]));
-      resolved.set(path[i], base);
-    }
-  }
-  return resolved;
-}
-
 /** Read styles.xml's styles' properties, and which are the defaults */
 export async function parseStyleLayouts(zip: JSZip): Promise<StyleLayouts> {
   const parsed = await readZipXml(zip, 'word/styles.xml');
@@ -3334,6 +3282,29 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
 }
 
 const isSavedByLibreOffice = async (zip: JSZip): Promise<boolean> => isLibreOffice(await readZipText(zip, 'docProps/app.xml'));
+/** Whether an address is how a program writes the paper's, `written`, in a
+ *  file it saved in `folder` */
+type IsSavedAddress = (address: string, written: string, folder?: string) => boolean;
+/** Which addresses `app`, the program that saved the file, wrote for the
+ *  paper's, in a file with the links in `contents` */
+const savedAddressesOf = (app: string | undefined, contents: ContentItem[][], layouts: DocumentLayout | undefined): IsSavedAddress =>
+  isLibreOffice(app) ? isSavedAddress : isWord(app) ? wordAddresses(contents.flatMap(content => writtenAddresses(content, layouts))) : (address, written) => address === written;
+/** The address of each link in `content` that has a mark, with the paper's,
+ *  once for a link in pieces, as where its text has formatting or a comment
+ *  is on part of it, for which each piece has a mark of its own */
+function writtenAddresses(content: ContentItem[], layouts: DocumentLayout | undefined, out: Array<[address: string, written: string]> = []): Array<[address: string, written: string]> {
+  let last: string | undefined;
+  for (const item of content) {
+    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const paragraph of cell.paragraphs) writtenAddresses(paragraph, layouts, out);
+    const href = 'href' in item ? item.href : undefined, link = href?.includes(AS_WRITTEN) ? href.replace(/_\d+$/, '') : undefined;
+    if (href !== undefined && link !== undefined && link !== last) {
+      const address = addressOf(href), target = partsOf<[string, string, string?]>(writtenOfMark(href.slice(address.length + 1), layouts), 'ss?s')?.[1];
+      if (target !== undefined) out.push([address, target]);
+    }
+    last = link;
+  }
+  return out;
+}
 /** Whether LibreOffice saved the file, even before another program did, by the
  *  styles of its notes' numbers: LibreOffice gives them one of its own, whose
  *  name is in its user's language, and Word and export "footnote reference" */
@@ -3346,24 +3317,49 @@ async function wasInLibreOffice(zip: JSZip, numberStyles: ReadonlySet<string>): 
   return false;
 }
 
-/** The nodes of the part at `path`, which LibreOffice saved, as export wrote
- *  them where no one edited them (see undoLibreOffice) */
-async function withoutLibreOffice(zip: JSZip, path: string, nodes: XmlNode[]): Promise<XmlNode[]> {
+/** The nodes of the part at `path`, which LibreOffice or Word saved, as export
+ *  wrote them where no one edited them (see undoLibreOffice and undoWord) */
+async function asExportWrote(zip: JSZip, path: string, nodes: XmlNode[]): Promise<XmlNode[]> {
+  const app = await readZipText(zip, 'docProps/app.xml');
+  if (!isLibreOffice(app) && !isWord(app)) return nodes;
   const stored = await extractChunkedCustomProp(zip, LAYOUT_PROPERTY), layout = stored ? readDocumentLayout(stored) : undefined;
-  const { images } = await parseDocumentRelationships(zip, path.replace('word/', 'word/_rels/') + '.rels');
+  if (!layout && !isLibreOffice(app)) return nodes;
   // A note can link to a bookmark in the body
   const body = path === 'word/document.xml' ? '' : await readZipText(zip, 'word/document.xml') ?? '';
   const bookmarks = new Set(Array.from(body.matchAll(/<w:bookmarkStart\s[^>]*?w:name="([^"]*)"/g), match => match[1]));
   const equations = new Map<string, XmlNode>();
-  const comments = new Map(Array.from((await readZipText(zip, 'word/comments.xml') ?? '').matchAll(/<w:comment\s([^>]*)>(.*?)<\/w:comment>/gs), ([, attributes, text]) => [/w:id="([^"]*)"/.exec(attributes)?.[1] ?? '', attributes.replace(/\s*w:id="[^"]*"/, '') + text.replace(/<w:p(?:\s[^>]*)?>/g, '')]));
-  return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, comments, mark => {
+  const exported: ExportedEquation = mark => {
     const written = writtenOfMark(mark, layout);
     if (written === undefined || written.startsWith(AS_WRITTEN)) return undefined;
     const { latex, display } = equationOfMark(written);
     const equation = equations.get(written) ?? asXmlNodes(xmlParser(parserOptions).parse(generateMathXml(latex, display)))[0];
     equations.set(written, equation);
     return equation;
+  };
+  if (!isLibreOffice(app)) return undoWord(nodes, bookmarks, emphasizedStyles(await readZipText(zip, 'word/styles.xml') ?? ''), exported);
+  const { images } = await parseDocumentRelationships(zip, path.replace('word/', 'word/_rels/') + '.rels');
+  const comments = new Map(Array.from((await readZipText(zip, 'word/comments.xml') ?? '').matchAll(/<w:comment\s([^>]*)>(.*?)<\/w:comment>/gs), ([, attributes, text]) => [/w:id="([^"]*)"/.exec(attributes)?.[1] ?? '', attributes.replace(/\s*w:id="[^"]*"/, '') + text.replace(/<w:p(?:\s[^>]*)?>/g, '')]));
+  return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, comments, exported);
+}
+
+/** The ID that each comment of the notes has in a package, by the one it had */
+const noteComments = new WeakMap<JSZip, ReadonlyMap<string, string>>();
+/** Puts the comments of notes, which export takes out as Word can't have them,
+ *  back in `zip`'s comments, for all that reads those (see note-comments.ts) */
+async function withNoteComments(zip: JSZip): Promise<JSZip> {
+  const stored = await extractChunkedCustomProp(zip, NOTE_COMMENTS_PROPERTY);
+  if (!stored) return zip;
+  const [marked, comments = '', threads = '', inWord, names, written, renumbers] = await Promise.all([Promise.all(['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml'].map(path => readZipText(zip, path))), readZipText(zip, 'word/comments.xml'), readZipText(zip, 'word/commentsExtended.xml'), extractComments(zip), extractCommentIdMapping(zip), extractChunkedCustomProp(zip, LAYOUT_PROPERTY), isSavedByLibreOffice(zip)]);
+  const { entries, ids } = heldComments(stored, inWord.keys(), marked.join(''), names?.keys() ?? [], isHeld => {
+    const { prints = {}, order } = (written ? readDocumentLayout(written) : undefined)?.comments ?? {};
+    return exportedCommentIds(inWord, Object.fromEntries(Object.entries(prints).filter(([paraId]) => !isHeld(paraId))), !renumbers, order);
   });
+  noteComments.set(zip, ids);
+  if (entries.length > 0) {
+    zip.file('word/comments.xml', withElementsOf(comments, commentsXml(entries)));
+    zip.file('word/commentsExtended.xml', withElementsOf(threads, commentsExtendedXml(entries)));
+  }
+  return zip;
 }
 
 /** The nodes of the part at `path`, whose text is `text` */
@@ -3379,10 +3375,14 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const prefixed = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
-  const named = bodyOrNotes && await isSavedByLibreOffice(zip)
-    ? await withoutLibreOffice(zip, path, prefixed) : prefixed;
+  if (bodyOrNotes && text.includes('<w:tbl') && (renamed || text.includes('<w:commentRangeStart'))) putCommentsInCells(prefixed);
+  const named = bodyOrNotes ? await asExportWrote(zip, path, prefixed) : prefixed;
+  if (bodyOrNotes && text.includes('_MdLate')) putBackLateMarks(named, await wasInLibreOffice(zip, new Set(Array.from(text.matchAll(/<w:rStyle w:val="([^"]*)"\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:(?:foot|end)noteRef(?:erence)?\b/g), ([, style]) => style))));
+  if (bodyOrNotes && /_Md(?:Late)?Comment/.test(text)) putBackComments(named, noteComments.get(zip) ?? new Map());
+  if (bodyOrNotes && text.includes('_MdNoteRef')) putBackReferences(named, path === 'word/endnotes.xml' ? 'w:endnoteReference' : 'w:footnoteReference');
   const crossRefMap = bodyOrNotes && text.includes('fldSimple') ? await extractFootnoteCrossRefMapping(zip) ?? undefined : undefined;
   const nodes = bodyOrNotes && text.includes('fldSimple') ? withComplexFields(named, instruction => isKnownField(instruction, crossRefMap)) : named;
+  if (bodyOrNotes && text.includes(':dateUtc=')) datesInUtc(nodes);
   // Only where credits are written: otherwise the name shows nowhere, and
   // clearing it on some revisions but not others, as when a tool renumbers
   // them, would keep their changes from joining as they did before
@@ -3392,6 +3392,18 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
   if (bodyOrNotes && text.includes('vanish')) joinHiddenComments(nodes);
   return renamed || text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
+}
+
+/** Gives each tracked change its UTC date, where Word wrote that beside its
+ *  own, its author's local time, though it ends in Z as UTC's does (see
+ *  commentDatesUtc) */
+function datesInUtc(nodes: XmlNode[]): void {
+  const pending = [nodes];
+  while (pending.length > 0) for (const node of pending.pop()!) {
+    const date = node[':@']?.['@_w16du:dateUtc'];
+    if (date && node[':@']?.['@_w:date'] && !isNaN(Date.parse(String(date)))) node[':@']['@_w:date'] = date;
+    for (const value of Object.values(node)) if (Array.isArray(value)) pending.push(value as XmlNode[]);
+  }
 }
 
 /** The nonempty hidden runs of a paragraph, with '' for anything that shows. */
@@ -8034,38 +8046,11 @@ function hyperlinkTarget(address: string | undefined, location: string): string 
   return address && location && !address.includes('#') ? address + '#' + location : address || undefined;
 }
 
-/** The switches of a HYPERLINK field that take the argument after them:
- *  its own \l, a location, \o, a tip, and \t, a frame, and the general
- *  switches every field may have, \* for a format, \# for a number's and \@
- *  for a date's. Its \m, \n and \h, and the general \!, take none. */
-const FIELD_SWITCHES_WITH_ARGUMENT = new Set(['l', 'o', 't', '*', '#', '@']);
-
 /** The target of a HYPERLINK field, from its instruction, as hyperlinkTarget
- *  gives one, or undefined for any other field. Its address is its first
- *  argument that no switch takes. A switch is a \ and the character after it,
- *  outside quotes, but for a \\, which is a backslash, as Word writes one in
- *  an argument, quoted or not, as `C:\\Docs` or `\\\\server`. In quotes, a \
- *  escapes the character after it, and out of them, a \ or a ". */
+ *  gives one, or undefined for any other field */
 function hyperlinkFieldTarget(instruction: string): string | undefined {
-  // Each argument, and whether it's quoted, and each switch
-  const tokens: Array<{ switchName: string } | { text: string; quoted: boolean }> = [...instruction.matchAll(/"((?:[^"\\]|\\.)*)"?|\\([^\s\\])|((?:[^\s"\\]|\\\\)(?:[^\s"\\]|\\[^\s])*\\?)/g)].map(match =>
-    match[2] !== undefined ? { switchName: match[2].toLowerCase() }
-      : match[1] !== undefined ? { text: match[1].replace(/\\(.)/g, '$1'), quoted: true }
-        : { text: (match[3] ?? '').replace(/\\([\\"])/g, '$1'), quoted: false });
-  const [name] = tokens;
-  if (!name || !('text' in name) || name.quoted || name.text.toUpperCase() !== 'HYPERLINK') return undefined;
-  let address: string | undefined;
-  let location = '';
-  for (let k = 1; k < tokens.length; k++) {
-    const token = tokens[k];
-    const argument = tokens[k + 1];
-    if ('text' in token) address ??= token.text;
-    else if (FIELD_SWITCHES_WITH_ARGUMENT.has(token.switchName) && argument && 'text' in argument) {
-      if (token.switchName === 'l') location = argument.text;
-      k++;
-    }
-  }
-  return hyperlinkTarget(address, location);
+  const link = hyperlinkField(instruction);
+  return link && hyperlinkTarget(link.address, link.location);
 }
 
 const FIELD_RUN_KEYS = new Set([':@', 'w:rPr', 'w:fldChar', 'w:instrText', 'w:delInstrText', 'w:lastRenderedPageBreak']);
@@ -11240,7 +11225,8 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
       // A tracked change of formatting holds what it was, which import
       // leaves out of any paragraph
       if (key === ':@' || key === '#text' || key === 'w:rPrChange' || key === 'w:pPrChange') continue;
-      if (NOT_IN_CAPTIONS.has(key)) return false;
+      // A link's field is read as a link
+      if (NOT_IN_CAPTIONS.has(key) && !(key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined)) return false;
       const children = asXmlNodes(node[key]);
       if (key === 'w:pStyle') {
         style = customCaption || getAttr(node, 'val') === 'Caption';
@@ -11361,12 +11347,13 @@ const edgeMarks = new WeakMap<ContentItem[], { edge?: 'in' | 'out'; alone?: Emph
  *  Word that joins another to it puts that one's after it, or of the first
  *  of another kind. One with text before it can be of a paragraph joined to
  *  one that had none (see layoutOfMark), but not one with an empty run
- *  before it, as LibreOffice writes an empty paragraph, or a note's number. */
+ *  before it, as LibreOffice writes an empty paragraph, a note's number or a
+ *  comment's reference. */
 function layoutMarkOf(paraChildren: XmlNode[], isMark = isLayoutMark): string | undefined {
   let hasText = false;
   for (const child of paraChildren) {
     if (child['w:bookmarkStart'] === undefined) {
-      hasText ||= asXmlNodes(child['w:r']).some(part => part['w:rPr'] === undefined && part['w:footnoteRef'] === undefined && part['w:endnoteRef'] === undefined) || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
+      hasText ||= asXmlNodes(child['w:r']).some(part => part['w:rPr'] === undefined && part['w:footnoteRef'] === undefined && part['w:endnoteRef'] === undefined && part['w:commentReference'] === undefined) || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
       continue;
     }
     const name = getAttr(child, 'name');
@@ -11588,7 +11575,7 @@ const beforeCaptionEnd = (markdown: string): string | undefined => {
 interface CaptionText { items: ContentItem[]; written: Map<string, ValueFieldPayload>; warnings: string[]; commentIds?: ReadonlyMap<string, string>; layout?: DocumentLayout; definitions?: Record<string, unknown> }
 
 /** What restoreWritten writes a paper's Markdown by */
-interface PaperForms { layout: DocumentLayout; savedByLibreOffice: boolean; folder: string | undefined }
+interface PaperForms { layout: DocumentLayout; isSaved: IsSavedAddress; folder: string | undefined }
 /** And what a caption alone is written by: how to read the citations in its
  *  text, and `inCaption`, the paper's layout without its blocks, but for the
  *  definitions of links the caption can use, and those as export reads them */
@@ -11598,7 +11585,7 @@ function captionText(caption: readonly ContentItem[], commentIds?: ReadonlyMap<s
   const text: CaptionText = { items: caption.map(item => ({ ...item })), written: new Map(), warnings: [], commentIds };
   resolveValueFields(text.items, text.warnings, text.written, undefined, paper?.layout);
   if (paper) {
-    restoreWritten(text.items, paper.layout, paper.savedByLibreOffice, paper.folder);
+    restoreWritten(text.items, paper.layout, paper.isSaved, paper.folder);
     text.items = text.items.flatMap(paper.citationsIn);
     Object.assign(text, paper.inCaption(text.items));
   }
@@ -12976,16 +12963,16 @@ export function trackedEquationMark(written: string, xml: string, display: boole
 
 /** Gives each item in `content` that has a mark of how the paper writes it
  *  (see DocumentLayout.written) that form, where it still reads as what
- *  Word has, or LibreOffice where it saved the file */
-function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, savedByLibreOffice: boolean, folder: string | undefined, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
+ *  Word has, or as the program that saved the file writes it */
+function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, isSaved: IsSavedAddress, folder: string | undefined, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
   // The items that take the place of one, put in at the end, all at once
   const apart = new Map<ContentItem, ContentItem[]>();
   for (const [k, item] of content.entries()) {
-    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, savedByLibreOffice, folder, read, labels);
+    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, isSaved, folder, read, labels);
     if ('href' in item && item.href?.includes(AS_WRITTEN)) {
       const address = addressOf(item.href);
       const [tail, target, label] = partsOf<[string, string, string?]>(writtenOfMark(item.href.slice(address.length + 1), layouts), 'ss?s') ?? [];
-      item.href = target !== undefined && (address === target || savedByLibreOffice && isSavedAddress(address, target, folder)) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
+      item.href = target !== undefined && isSaved(address, target, folder) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
     }
     if (item.type === 'image') {
       item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), WRITTEN_IMAGE);
@@ -16427,7 +16414,7 @@ function renderHtmlCellParagraph(items: ContentItem[], noteLabels?: Map<string, 
   const closeTo = (depth: number) => {
     while (open.length > depth) html += '</' + /^<(\w+)/.exec(open.pop()!)![1] + '>';
   };
-  const linkTag = (href: string) => '<a href="' + escapeHtmlAttr(href) + '">';
+  const linkTag = (href: string) => '<a href="' + escapeHtmlAttr(addressOf(href)) + '">';
   // How many of the tags open a piece of `tags`, in the hyperlink `link`
   // where they start with an <a>, keeps
   const kept = (tags: string[], link: number | undefined) => {
@@ -26122,7 +26109,7 @@ async function convertDocxWith(
   format: CitationKeyFormat,
   options: ConvertDocxOptions | undefined,
 ): Promise<ConvertResult> {
-  const zip = await loadZip(data);
+  const zip = await withNoteComments(await loadZip(data));
   const layoutJson = await extractChunkedCustomProp(zip, LAYOUT_PROPERTY);
   const paperLayout = layoutJson ? readDocumentLayout(layoutJson) : undefined;
   if (paperLayout?.credits) writeRevisionHeaders();
@@ -26294,7 +26281,7 @@ async function convertDocxWith(
   const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
   const { numberingDefs, numberingStartOverrides, relationshipMap: docRels, replyIds, commentBodies, imageFiles, styleLayouts, footnoteCrossRefMap } = contentOptions;
 
-  const savedByLibreOffice = await isSavedByLibreOffice(zip);
+  const app = await readZipText(zip, 'docProps/app.xml'), savedByLibreOffice = isLibreOffice(app);
   // The IDs the comments' paragraphs had as exported, as LibreOffice gives
   // them others, or none, and Word may number the comments again
   const prints = paperLayout?.comments?.prints, exportedIds = prints && exportedCommentIds(comments, prints, !savedByLibreOffice, paperLayout?.comments?.order);
@@ -26361,7 +26348,11 @@ async function convertDocxWith(
       if (comment) comment.ended = ended;
     }
   };
+  const footnoteParts = await extractFootnotes(zip, fnContext);
+  const endnoteParts = await extractEndnotes(zip, enContext);
   noteCommentEnds();
+  // Which of the links' addresses are the paper's, in the captions as in the rest
+  const isSaved = savedAddressesOf(app, [docContent, ...[...footnoteParts.notes.values(), ...endnoteParts.notes.values()].map(note => note.content)], paperLayout);
   const captionsRead = captionParagraphs
     ? readCaptions(docContent, captionParagraphs, await seqFieldCountsOf(zip), await extractIdMappingFromCustomXml(zip, 'MANUSCRIPT_CAPTION_LABELS_') ?? undefined, imageFormatMapping,
       new Set([...embedDirectiveMapping?.keys() ?? []].map(Number)), {
@@ -26374,7 +26365,7 @@ async function convertDocxWith(
       }, {
         figure: storedSettings?.crossref?.figTitle ?? DEFAULT_CAPTION_OPTIONS.figTitle,
         table: storedSettings?.crossref?.tblTitle ?? DEFAULT_CAPTION_OPTIONS.tblTitle,
-      }, commentIdMapping ?? new Map(), paperLayout && { layout: paperLayout, savedByLibreOffice, folder: options?.folder }, docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
+      }, commentIdMapping ?? new Map(), paperLayout && { layout: paperLayout, isSaved, folder: options?.folder }, docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
         // The tables in a style block at the top level, as the blocks will be
         // written, after the body's structure is read, with `removed` out,
         // of copies of the items, which those steps change
@@ -26403,9 +26394,6 @@ async function convertDocxWith(
   // The notes the document references, in its order, which are the ones it
   // shows; their images take names after its own, footnotes' first
   const refOrder = noteReferences(docContent);
-  const footnoteParts = await extractFootnotes(zip, fnContext);
-  const endnoteParts = await extractEndnotes(zip, enContext);
-  noteCommentEnds();
   const footnotes = footnoteParts.notes;
   const endnotes = endnoteParts.notes;
   // The notes the document shows, which have images: those it references,
@@ -26575,6 +26563,11 @@ async function convertDocxWith(
   // The first, where someone moved another's text into it
   const noteLabels = new Map([...exportedNotes.byId].reverse().map(([id, key]) => [key, labelOf(id)]));
   for (const { noteKind, noteId } of [...refOrder, ...[...footnotes.values(), ...endnotes.values()].flatMap(note => noteReferences(note.content))]) {
+    const held = heldNoteOf(noteId);
+    if (held !== undefined) {
+      noteLabels.set(noteKind + ':' + noteId, held);
+      assignedLabels.set(noteKind + ':' + noteId, held);
+    }
     if (noteId.startsWith(DELETED)) {
       const key = noteKind + ':' + noteId, label = labelOf(noteId.slice(DELETED.length));
       if (!/^[a-zA-Z0-9_-]+$/.test(label)) continue;
@@ -26583,6 +26576,8 @@ async function convertDocxWith(
     }
   }
   for (const label of noteLabels.values()) reservedLabels.add(label);
+  // Nor that of one Word doesn't have, as nothing in the text refers to it
+  for (const label of layout ? heldNoteLabels(layout) : []) reservedLabels.add(label);
   const addNote = (ref: NoteReference, reached: boolean) => {
     const key = ref.noteKind + ':' + ref.noteId;
     if (assignedLabels.has(key)) return;
@@ -26737,7 +26732,7 @@ async function convertDocxWith(
   oneCommentEach(docContent);
   for (const note of notesMap.values()) oneCommentEach(note.body, 'note');
   let htmlValues = 0;
-  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout, savedByLibreOffice, options?.folder);
+  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout, isSaved, options?.folder);
   if (layout) keepUnderlinedLines(docContent, layout);
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();

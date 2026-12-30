@@ -68,6 +68,8 @@ bun scripts/round-trip.ts ~/papers paper.md
 bun scripts/round-trip.ts --random 5000 --seed 3
 # Every two kinds of block, one after the other, in the text, lists, quotes and notes
 bun scripts/round-trip.ts --pairs
+# The short papers that once came back otherwise
+bun scripts/round-trip.ts --cases
 ```
 
 Another program can open and save the Word files on the way, which shows what it changes. `--to` writes them to a folder and `--from` reads them back. `scripts/libreoffice-save.py` does LibreOffice's part, with no edits, and needs `soffice` and its Python bindings (`python3-uno` in Debian):
@@ -78,9 +80,21 @@ python3 scripts/libreoffice-save.py /tmp/word
 bun scripts/round-trip.ts --from /tmp/word ~/papers
 ```
 
-Run the script twice for what a second save changes, as LibreOffice reads its own files otherwise than export's. It renames a file LibreOffice can't open to end in `.failed`, and `--from` then says that the paper's Word file is missing.
+On a Mac with Word, `scripts/word-save.ts` does the same in Word. It saves each file under another name, or as itself with `--in-place`, as Word writes links to files otherwise in the first. macOS asks once whether your terminal may control Word:
 
-`src/libreoffice.ts` undoes what LibreOffice changes before import reads the file, and `src/libreoffice.test.ts` imports a paper it saved.
+```bash
+bun scripts/round-trip.ts --to /tmp/word ~/papers
+bun scripts/word-save.ts /tmp/word --in-place
+bun scripts/round-trip.ts --from /tmp/word ~/papers
+# One edit in each of 90 random papers, with changes tracked and not, and what comes back
+bun scripts/word-edits.ts /tmp/edits --papers 90 --seed 1
+# The same files again after a change to import, without Word
+bun scripts/word-edits.ts /tmp/edits --again
+```
+
+Run either script twice for what a second save changes, as each program reads its own files otherwise than export's. They rename a file the program can't open or save to end in `.failed`, and `--from` then says that the paper's Word file is missing.
+
+`src/libreoffice.ts` undoes what LibreOffice changes before import reads the file, and `src/word.ts` what Word does. `src/libreoffice.test.ts` and `src/word.test.ts` import a paper each saved.
 
 `src/round-trip.test.ts` does the same with the short papers in `test/fixtures/round-trip-cases.txt`, one a line, with random papers, and with every two kinds of block (`test/block-pairs.ts`). When one comes back otherwise, add the least of it that does as a line there. `src/docs-roundtrip.test.ts` does the repository's own Markdown.
 

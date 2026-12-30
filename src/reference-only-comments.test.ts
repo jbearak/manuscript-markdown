@@ -9,7 +9,8 @@ import { convertMdToDocx } from './md-to-docx';
 
 /** `md` exported, with `edit` applied to `part`'s XML, imported */
 async function roundTrip(md: string, edit: (xml: string) => string, part = 'word/document.xml'): Promise<string> {
-  const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+  // A note's comments only as in a file from other than Word, which has none there
+  const zip = await JSZip.loadAsync((await convertMdToDocx(md, part === 'word/document.xml' ? {} : { keepLayout: false })).docx);
   zip.file(part, edit(await zip.file(part)!.async('string')));
   return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
 }
