@@ -739,6 +739,16 @@ describe('comments without the IDs export gave their paragraphs', () => {
     expect(alike.map(k => found.get(k))).toEqual(alike.map(id));
   });
 
+  test('keep how each is written where someone deletes another of the same person and minute', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('A {++{==one==}{>>First.<<}++}.\n\nB {=={++two++}==}{>>Second.<<}.\n')).docx);
+    for (const [path, first] of [['word/comments.xml', /<w:comment .*?<\/w:comment>/s], ['word/document.xml', /<w:commentRangeStart w:id="0"\/>|<w:commentRangeEnd w:id="0"\/>|<w:r>(?:(?!<\/w:r>).)*<w:commentReference w:id="0"\/><\/w:r>/gs]] as const) {
+      const xml = await zip.file(path)!.async('string');
+      expect(xml.replace(first, '')).not.toBe(xml);
+      zip.file(path, xml.replace(first, ''));
+    }
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('A {++one++}.\n\nB {=={++two++}==}{>>Second.<<}.\n');
+  });
+
   test('are by who wrote them and when, once their text is edited, but for two at once', () => {
     expect(ids({ ...three, text: 'Another.' })).toEqual({ 0: '10000002' });
     expect(ids({ ...one, text: 'Another.' })).toEqual({});

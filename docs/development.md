@@ -78,7 +78,7 @@ python3 scripts/libreoffice-save.py /tmp/word
 bun scripts/round-trip.ts --from /tmp/word ~/papers
 ```
 
-Run the script twice for what a second save changes, as LibreOffice reads its own files otherwise than export's.
+Run the script twice for what a second save changes, as LibreOffice reads its own files otherwise than export's. It renames a file LibreOffice can't open to end in `.failed`, and `--from` then says that the paper's Word file is missing.
 
 `src/libreoffice.ts` undoes what LibreOffice changes before import reads the file, and `src/libreoffice.test.ts` imports a paper it saved.
 

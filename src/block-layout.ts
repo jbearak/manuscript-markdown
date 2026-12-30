@@ -366,9 +366,11 @@ export function commentLayouts(comments: ReadonlyArray<CommentText & { id: numbe
       of[paraId] = [layout.gaps && !usual ? keys.indexOf(JSON.stringify(layout.gaps)) : -1, layout.byId ? 1 : 0, ...(own !== undefined ? [around, own] : around ? [around] : []) as [number?, string?]];
     }
   }
-  // With those alike, one of which import would take for it
-  const printed = comments.map(comment => [comment.paraId, commentPrint(comment)]), noted = new Set(printed.flatMap(([paraId, print]) => of[paraId] || consecutive.has(paraId) ? [print] : []));
-  for (const [paraId, print] of printed) if (noted.has(print)) prints[paraId] = print;
+  // With those of the same person and minute, one of which import would take for
+  // it, were it deleted
+  const who = (print: string) => print.slice(0, 5);
+  const printed = comments.map(comment => [comment.paraId, commentPrint(comment)]), noted = new Set(printed.flatMap(([paraId, print]) => of[paraId] || consecutive.has(paraId) ? [who(print)] : []));
+  for (const [paraId, print] of printed) if (noted.has(who(print))) prints[paraId] = print;
   return Object.keys(prints).length > 0 ? { gaps: usual ? [] : gaps, of, prints } : undefined;
 }
 

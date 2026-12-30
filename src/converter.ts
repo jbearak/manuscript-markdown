@@ -5920,7 +5920,7 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     for (const path of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
       stretches.push([]);
       const text = await readZipText(zip, path) ?? '';
-      isMarkedAtAll ||= /\sw:name\s*=\s*["']_Md/.test(text);
+      isMarkedAtAll ||= /\s(?:\w+:)?name\s*=\s*["']_Md/.test(text);
       for (const [, name, kind, note] of text.matchAll(/<(?:\w+:)?(?:bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["'](_MdWritten[^"']*)|(?:p|drawing|oMath)[\s>]|(?:t|delText)(?:\s[^>]*)?>(?!<)|(footnote|endnote)Reference\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*))/g)) {
         const stretch = stretches[stretches.length - 1];
         if (kind) stretch.push(kind + ':' + xmlNumberId(note));
