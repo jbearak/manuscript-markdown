@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { commentPrint, exportedCommentIds } from './block-layout';
-import { asExported, isLibreOffice, isSavedAddress, keepsAddress } from './libreoffice';
+import { asExported, isLibreOffice, isSavedAddress, keepsAddress, undoLibreOffice } from './libreoffice';
 import { changedFiles } from '../test/round-trip';
 
 // A paper with each thing LibreOffice writes otherwise, as export wrote it
@@ -245,6 +245,61 @@ test('a citation right after one import would write the same has a mark of its o
   expect(xml.match(/_MdWritten\d+_\d+/g)).toHaveLength(3);
 });
 
+// A paper whose notes are referred to again, as LibreOffice saves it: with
+// other numbers, _Copy_1 after the marks in the second, and none around its number
+describe('a note and what refers to it again', () => {
+  const PAPER = 'A[^a] b[^b] c[^b] d[^a] end.\n\n[^a]: Note a.\n\n[^b]: Note b.\n';
+  const note = (id: number, mark: string, text: string) => '<w:footnote w:id="' + id + '"><w:p><w:r><w:footnoteRef/></w:r>' + (mark ? '<w:bookmarkStart w:id="9' + id + '" w:name="' + mark + '"/><w:bookmarkEnd w:id="9' + id + '"/>' : '') + '<w:r><w:t xml:space="preserve"> ' + text + '</w:t></w:r></w:p></w:footnote>';
+  const reference = (id: number) => '<w:r><w:footnoteReference w:id="' + id + '"/></w:r>';
+  async function saved(notes: string[], edit: (xml: string) => string = xml => xml, application = 'LibreOffice/26.8'): Promise<string> {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(PAPER)).docx);
+    zip.file('docProps/app.xml', '<Properties><Application>' + application + '</Application></Properties>');
+    zip.file('word/document.xml', edit((await zip.file('word/document.xml')!.async('string')).replace(/(<w:footnoteReference w:id=")(\d)/g, (_, start: string, id: string) => start + (Number(id) + 1))));
+    zip.file('word/footnotes.xml', (await zip.file('word/footnotes.xml')!.async('string')).replace(/<w:footnote w:id=.*<\/w:footnote>/s, notes.join('')));
+    return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+  }
+  const A = note(2, '_MdNote1', 'Note a.'), B = note(3, '_MdNote2_Copy_1', 'Note b.');
+  const later = (xml: string) => xml.replace(/(<w:footnoteReference w:id=")(\d)/g, (_, start: string, id: string) => start + (Number(id) + 1));
+
+  test('come back as they were', async () => { expect(await saved([A, B])).toBe(PAPER); });
+
+  test('are the original, not a copy of it someone pasted before it and changed', async () => {
+    const pasted = (xml: string) => later(xml).replace('<w:r><w:t>A</w:t></w:r>', reference(2) + '$&'), copy = '[^1]' + PAPER.replace('[^a]: Note a.', '[^1]: A copy.\n\n[^a]: Note a.');
+    expect(await saved([note(2, '_MdNote2_Copy_1_Copy_1', 'A copy.'), note(3, '_MdNote1', 'Note a.'), note(4, '_MdNote2_Copy_1', 'Note b.')], pasted)).toBe(copy);
+    // Once it's saved again, the first keeps its name and the others get one more
+    expect(await saved([note(2, '_MdNote2_Copy_1_Copy_1', 'A copy.'), note(3, '_MdNote1_Copy_1', 'Note a.'), note(4, '_MdNote2_Copy_1_Copy_1', 'Note b.')], pasted)).toBe(copy);
+    expect(await saved([note(2, '_MdNote2_Copy_1_Copy_1', 'A copy.'), note(3, '_MdNote1_Copy_1_Copy_1_Copy_1', 'Note a.'), note(4, '_MdNote2_Copy_1_Copy_1_Copy_1_Copy_1', 'Note b.')], pasted)).toBe(copy);
+  });
+
+  test('stay the note\'s where someone typed over all of it, its mark too', async () => {
+    expect(await saved([A, note(3, '', 'All new.')])).toBe(PAPER.replace('Note b.', 'All new.'));
+  });
+
+  test('keep a note\'s label where someone moved another\'s text into it, and go there with it', async () => {
+    const both = note(2, '_MdNote1', 'Note a.').replace('</w:p>', '<w:bookmarkStart w:id="99" w:name="_MdNote2_Copy_1"/><w:bookmarkEnd w:id="99"/><w:r><w:t xml:space="preserve"> Note b.</w:t></w:r></w:p>');
+    expect(await saved([both], xml => xml.replace(/<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s, ''))).toBe('A[^a] b c[^a] d[^a] end.\n\n[^a]: Note a. Note b.\n');
+  });
+
+  test('are left as they were, not another note\'s, where it was deleted', async () => {
+    const deleted = PAPER.replace('b[^b]', 'b').replace('\n[^b]: Note b.\n', '');
+    expect(await saved([A], xml => xml.replace(/<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s, ''))).toBe(deleted);
+  });
+
+  test('are right in a file from Word whose notes have no mark of their own, only one before their references', async () => {
+    const added = await saved([note(2, '', 'New.'), note(3, '', 'Note a.'), note(4, '', 'Note b.')], xml => later(xml).replace('<w:r><w:t>A</w:t></w:r>', reference(2) + '$&'), 'Microsoft Office Word');
+    expect(added).toBe('[^1]' + PAPER.replace('[^a]: Note a.', '[^1]: New.\n\n[^a]: Note a.'));
+  });
+});
+
+test('a table with cells in content controls beside others comes back, though LibreOffice saved it', async () => {
+  const paper = '| a | b |\n| - | - |\n| 1 | $x$ |\n';
+  expect(await throughLibreOffice(paper, xml => xml.replace(/(<w:tr\b[^>]*>(?:(?!<w:p[ >]).)*)(<w:p[ >].*?<\/w:p>)/gs, '$1<w:sdt><w:sdtContent>$2</w:sdtContent></w:sdt>'))).toBe(paper);
+});
+
+test('the mark of a link someone deleted changes no text in brackets after it', async () => {
+  expect(await throughLibreOffice('See [the guide](g.md "Title"), file [g.md].\n', xml => xml.replace(/<w:hyperlink.*?<\/w:hyperlink>/s, ''))).toBe('See , file [g.md].\n');
+});
+
 test('a mark in a note after the first is the one export wrote, however many times LibreOffice saved it', () => {
   expect(['_MdNote2', '_MdLayout0_6_Copy_1', '_MdNote2_Copy_1_Copy_3', '_Ref12_Copy_1', 'My_Copy_1'].map(asExported)).toEqual(['_MdNote2', '_MdLayout0_6', '_MdNote2', '_Ref12_Copy_1', 'My_Copy_1']);
 });
@@ -264,9 +319,32 @@ test('a note typed at the end of a link\'s text there is after it, and what\'s t
   expect(await saved('<w:r><w:t>ed</w:t></w:r>')).toStartWith('A [linked](g.md) b.');
 });
 
+test('a link LibreOffice cut short is whole where someone split its paragraph after it, and one before it that\'s gone takes no text', async () => {
+  // What it writes of a link to a place once it has saved its file twice
+  const cut = (xml: string) => xml.replace(/<w:hyperlink r:id="[^"]*">(.*?)<\/w:hyperlink>/s, (_, held: string) => {
+    const [first, ...others] = held.split(/(?=<w:r>)/), character = (type: string) => '<w:r><w:fldChar w:fldCharType="' + type + '"/></w:r>', own = '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>';
+    return character('begin') + '<w:r><w:instrText> HYPERLINK "g.md" \\l "p"</w:instrText></w:r>' + character('separate') + first.replace('<w:r>', own) + character('end') + others.join('');
+  });
+  const paper = 'A [l *i* k](g.md#p) end.\n';
+  expect(await throughLibreOffice(paper, cut)).toBe(paper);
+  expect(await throughLibreOffice(paper, xml => cut(xml).replace(/<w:bookmarkEnd w:id="\d+"\/>(?=<w:r>(?:(?!<\/w:r>).)* end)/s, '</w:p><w:p>$&'))).toBe('A [l *i* k](g.md#p)\n\n&#32;end.\n');
+  expect(await throughLibreOffice('A [l *i*](g.md#p)[m](h.md) *n* o.\n', xml => xml.replace(/<w:hyperlink.*?<\/w:hyperlink>/s, ''))).toBe('A [m](h.md) *n* o.\n');
+});
+
+test('a link of thousands of lines takes time by their number', () => {
+  const time = (lines: number) => {
+    const held = Array.from({ length: lines }, (_, k) => [{ 'w:bookmarkStart': [], ':@': { '@_w:id': String(k), '@_w:name': '_MdLineEnd_' + k } }, { 'w:bookmarkEnd': [], ':@': { '@_w:id': String(k) } }, { 'w:r': [{ 'w:rPr': [{ 'w:rStyle': [], ':@': { '@_w:val': 'Style3' } }] }, { 'w:t': [{ '#text': ' line' }] }] }]).flat();
+    const start = performance.now();
+    undoLibreOffice([{ 'w:p': [{ 'w:hyperlink': held, ':@': { '@_r:id': 'rId1' } }] }], new Set(), undefined, new Map(), () => undefined);
+    return performance.now() - start;
+  };
+  time(1000);
+  expect(time(24_000)).toBeLessThan(Math.max(Math.min(time(3000), time(3000)) * 25, 300));
+});
+
 // And once it has saved its own file again, by the bookmark around the link's text
 test('what\'s typed at the end of a link right before a note is in it, after LibreOffice saved the file twice', async () => {
-  const inLink = (typed: string, after = '') => (xml: string) => xml.replace(/<w:hyperlink r:id="[^"]*">(.*?)<\/w:hyperlink>(<w:bookmarkEnd [^>]*\/>)<w:r>(<w:rPr><w:rStyle w:val="FootnoteReference"\/><\/w:rPr>.*?<\/w:r>)/s, (link, text, end, note) => link.replace(/<\/w:hyperlink>.*/s, '').replace(text, () => text.replace(/<w:r>/g, '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>') + end + typed + '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>' + note.replace(/<w:rPr>.*?<\/w:rPr>/s, '') + after + '</w:hyperlink>'));
+  const inLink = (typed: string, after = '') => (xml: string) => xml.replace(/<w:hyperlink r:id="[^"]*">(.*?)<\/w:hyperlink>(<w:bookmarkEnd [^>]*\/>)(?:<w:bookmark[^>]*\/>)*<w:r>(<w:rPr><w:rStyle w:val="FootnoteReference"\/><\/w:rPr>.*?<\/w:r>)/s, (link, text, end, note) => link.replace(/<\/w:hyperlink>.*/s, '').replace(text, () => text.replace(/<w:r>/g, '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>') + end + typed + '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>' + note.replace(/<w:rPr>.*?<\/w:rPr>/s, '') + after + '</w:hyperlink>'));
   const saved = (...typed: [string, string?]) => throughLibreOffice('A [link](g.md)[^n] b.\n\n[^n]: A note.\n', inLink(...typed)), run = (text: string, style = '') => '<w:r>' + style + '<w:t>' + text + '</w:t></w:r>', own = '<w:rPr><w:rStyle w:val="Style3"/></w:rPr>';
   expect(await saved('')).toStartWith('A [link](g.md)[^n] b.');
   expect(await saved(run('ed', own))).toStartWith('A [linked](g.md)[^n] b.');

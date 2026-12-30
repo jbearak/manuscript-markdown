@@ -45,7 +45,7 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
-import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteMarkName, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
+import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
 import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks } from './link-forms';
@@ -5832,28 +5832,70 @@ export async function extractFootnoteCrossRefMapping(data: Uint8Array | JSZip): 
   return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_FOOTNOTE_CROSSREFS');
 }
 
-/** The note each bookmark in one is in now, by the name export gave it, as
- *  Word numbers notes again once someone adds one, and LibreOffice whenever
- *  it saves */
-async function bookmarkedNotes(zip: JSZip): Promise<Map<string, string>> {
-  const notes = new Map<string, string>();
+/** The notes of a file export wrote, as Word numbers notes again once someone
+ *  adds one, and LibreOffice whenever it saves: which each is now, by the ID
+ *  it had, and which has each other bookmark. A note's own mark says so. The
+ *  mark before its reference does where it has none, as when someone typed a
+ *  note over, and in a file of an earlier export. */
+async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBookmark: Map<string, string>; hasNotes: boolean }> {
+  const byId = new Map<string, string>(), byBookmark = new Map<string, string>(), unmarked = new Set<string>();
+  // How many suffixes the mark of each has. A copy someone pasted in
+  // LibreOffice has the mark too, with one more than the original, and as it
+  // opens a file, it adds one in every note but the first. So of two, the
+  // original's has fewer, and the first note is one only where it has none.
+  const suffixesOf = new Map<string, number>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
-    let note = '';
-    for (const [, kind, id, name] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)/g)) {
-      if (kind) note = kind + ':' + xmlNumberId(id);
-      else if (note && !notes.has(asExported(name))) notes.set(asExported(name), note);
+    let note = '', first = '';
+    for (const [, kind, attributes, name] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)/g)) {
+      if (kind) {
+        note = kind + ':' + xmlNumberId(/(?:^|\s)(?:\w+:)?id\s*=\s*["']([^"']*)/.exec(attributes)?.[1] ?? '');
+        // The line above the notes is one of its own
+        if (/(?:^|\s)(?:\w+:)?type\s*=\s*["'](?!normal)/.test(attributes)) note = '';
+        else unmarked.add(note);
+        first ||= note;
+      } else if (note) {
+        const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0, own = suffixes > 0 && note === first ? Infinity : suffixes;
+        if (id === undefined) byBookmark.set(name, note);
+        else if (own < (suffixesOf.get(id) ?? Infinity) || !byId.has(id)) {
+          suffixesOf.set(id, own);
+          byId.set(id, note);
+        }
+      }
     }
   }
-  return notes;
+  const hasNotes = unmarked.size > 0;
+  for (const note of byId.values()) unmarked.delete(note);
+  const stored = unmarked.size > 0 ? await extractChunkedCustomProp(zip, LAYOUT_PROPERTY) : null, layout = stored ? readDocumentLayout(stored) : undefined;
+  if (!layout) return { byId, byBookmark, hasNotes };
+  const ids = new Map([...await extractFootnoteIdMapping(zip) ?? []].map(([id, label]) => [label, id]));
+  for (const path of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
+    let before: string[] = [];
+    for (const [, name, kind, note] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(?:bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["'](_MdWritten[^"']*)|(?:t|delText|drawing|oMath)[\s>]|(footnote|endnote)Reference\s(?:[^>]*\s)?(?:\w+:)?id\s*=\s*["']([^"']*))/g)) {
+      const key = kind + ':' + xmlNumberId(note ?? '');
+      if (name) before.push(name);
+      else if (!kind) before = [];
+      else if (unmarked.has(key)) {
+        // Past any other note's reference, which someone put between them
+        const labels = before.flatMap(mark => partsOf<[string]>(writtenOfMark(asExported(mark), layout), 's') ?? []);
+        const id = labels.map(label => ids.get(label) ?? label).find(id => !byId.has(id));
+        if (id !== undefined) byId.set(id, key);
+        before = [];
+      }
+    }
+  }
+  return { byId, byBookmark, hasNotes };
 }
 
-/** Those, each to the note it goes to now: the one with its bookmark, which
- *  LibreOffice leaves out of some, or else with that note's mark */
+// What the ID of a note export wrote has before it where the note was deleted
+const DELETED = 'deleted';
+/** Those, each to the note it goes to now, or to no other where that was deleted */
 async function notesByBookmark(zip: JSZip): Promise<Map<string, string> | null> {
   const mapping = await extractFootnoteCrossRefMapping(zip);
   if (!mapping?.size) return mapping;
-  const notes = await bookmarkedNotes(zip);
-  for (const [name, note] of mapping) mapping.set(name, notes.get(name) ?? notes.get(noteMarkName(note.slice(note.indexOf(':') + 1))) ?? note);
+  const { byId, byBookmark, hasNotes } = await notesNow(zip);
+  for (const [name, note] of mapping) {
+    mapping.set(name, byId.get(note.slice(note.indexOf(':') + 1)) ?? byBookmark.get(name) ?? (byId.size > 0 || !hasNotes ? note.replace(':', ':' + DELETED) : note));
+  }
   return mapping;
 }
 
@@ -12601,7 +12643,7 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       if (item.type === 'citation') {
         if (item.pandocKeys.join('; ') !== imported || textAfter !== undefined && !withoutTextAfter(content, k, ' ' + textAfter)) continue;
         item.pandocKeys = pandocKeys;
-      } else if (item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
+      } else if (/(?:^|[^\p{L}\p{N}])@/u.test(imported) && item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
         // One whose entries the bibliography hasn't, which Word has as text,
         // after any typed right before it
         const { commentIds, revision, formatting } = item, at = item.text.indexOf('[' + imported + ']');
@@ -25736,7 +25778,7 @@ async function convertDocxWith(
     author,
     commentIdMapping,
     footnoteIdMapping,
-    notesNow,
+    exportedNotes,
     codeBlockLangMapping,
     noteCodeBlockStarts,
     codeBlockStyling,
@@ -25801,7 +25843,7 @@ async function convertDocxWith(
     author: extractAuthor(zip),
     commentIdMapping: extractCommentIdMapping(zip),
     footnoteIdMapping: extractFootnoteIdMapping(zip),
-    notesNow: bookmarkedNotes(zip),
+    exportedNotes: notesNow(zip),
     codeBlockLangMapping: extractCodeBlockLanguageMapping(zip),
     noteCodeBlockStarts: extractIdMappingFromCustomXml(zip, 'MANUSCRIPT_NOTE_CODE_BLOCKS'),
     codeBlockStyling: extractCodeBlockStyling(zip),
@@ -26166,11 +26208,18 @@ async function convertDocxWith(
   // must not take that note's label (and with it, the file that owns it).
   const sections = readMarkdownSections(markdownEmbeds);
   const reservedLabels = sections ? sectionNoteLabels(sections) : new Set(footnoteIdMapping?.values());
-  // By the note's mark, where it has one, as a note someone added hasn't
-  const noteLabels = new Map<string, string>();
-  for (const [name, key] of notesNow) {
-    const id = noteOfMark(name);
-    if (id !== undefined && !noteLabels.has(key)) noteLabels.set(key, footnoteIdMapping?.get(id) ?? id);
+  // Those of the notes export wrote, as a note someone added has none, and
+  // of one that was deleted, for a cross-reference to it that's left
+  const labelOf = (id: string) => footnoteIdMapping?.get(id) ?? id;
+  // The first, where someone moved another's text into it
+  const noteLabels = new Map([...exportedNotes.byId].reverse().map(([id, key]) => [key, labelOf(id)]));
+  for (const { noteKind, noteId } of [...refOrder, ...[...footnotes.values(), ...endnotes.values()].flatMap(note => noteReferences(note.content))]) {
+    if (noteId.startsWith(DELETED)) {
+      const key = noteKind + ':' + noteId, label = labelOf(noteId.slice(DELETED.length));
+      if (!/^[a-zA-Z0-9_-]+$/.test(label)) continue;
+      noteLabels.set(key, label);
+      assignedLabels.set(key, label);
+    }
   }
   for (const label of noteLabels.values()) reservedLabels.add(label);
   const addNote = (ref: NoteReference, reached: boolean) => {

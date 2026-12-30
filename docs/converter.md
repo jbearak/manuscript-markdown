@@ -58,6 +58,7 @@ Some things it loses for good:
 - **Links**: one to an address that starts with `/`, as `/docs/data.md`, or to the paper's own folder, as `./`, comes back written from the Word file's folder where the file has moved since LibreOffice saved it, and one that starts with `//` comes back without its site. In a link to a place in a page, as `guide.md#rates`, whose text starts with an equation, LibreOffice repeats the equation.
 - **Comments with IDs on the same words**: LibreOffice always puts one inside the other, so `{#1}{#2}text{/1}{/2}` comes back as `{#2}{#1}text{/1}{/2}`.
 - **Line ends in comments**: one in a comment's text comes back as a blank line.
+- **Pictures used more than once**: when someone deletes the first of them, the others come back with a file name of their own and their size in pixels.
 
 ## Round-Trip Features
 

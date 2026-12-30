@@ -1394,7 +1394,8 @@ function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition'
     owned.add(label);
     (state.noteLandscape ??= new Map()).set(label, sectionIsLandscape(state));
     const tag = state.notesMode === 'endnotes' ? 'w:endnoteReference' : 'w:footnoteReference';
-    return '<w:r>' + rPr + '<' + tag + ' w:id="' + noteId + '"/></w:r>';
+    // With its label too, for where someone types over the note and its mark
+    return writtenMark(JSON.stringify([label]), state) + '<w:r>' + rPr + '<' + tag + ' w:id="' + noteId + '"/></w:r>';
   }
   // Cross-reference field pointing to the bookmark around the note's self-ref mark
   state.footnoteCrossRefLabels.add(label);
