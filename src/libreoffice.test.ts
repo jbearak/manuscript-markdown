@@ -39,6 +39,18 @@ describe('a paper LibreOffice saved', () => {
     expect((await convertDocx(read('edited.docx'))).markdown).toBe(text('edited.md'));
   });
 
+  // Links, comments, notes and equations with nothing between them, which it
+  // writes in one another. The edits delete four, seven, eleven, thirteen and
+  // fourteen, type more after twelve, and New. over More., in touching.docx
+  // (touching-edited.docx), or as LibreOffice saved it (touching-edited-again.docx).
+  test('comes back with only its edits where they touch what\'s beside them', async () => {
+    expect((await convertDocx(read('touching-saved-again.docx'))).markdown).toBe(text('touching.md'));
+    const edited = text('touching.md').replace('{==four==}', '').replace('[seven](#methods)', '').replace('{==[eleven](g.md#p)==}', '').replace('{==[thirteen](g.md#p)==}', '').replace('[fourteen](g.md)', '').replace('More.', 'New.');
+    // LibreOffice puts what's typed at the end of a link in it only once it saved the note there
+    expect((await convertDocx(read('touching-edited.docx'))).markdown).toBe(edited.replace('[twelve](g.md)', '[twelve](g.md) more'));
+    expect((await convertDocx(read('touching-edited-again.docx'))).markdown).toBe(edited.replace('twelve', 'twelve more'));
+  });
+
   test('says which program saved it', () => {
     expect(isLibreOffice('<Properties><Application>LibreOffice/26.8.3.1$Linux_AARCH64 LibreOffice_project/680$Build-1</Application></Properties>')).toBe(true);
     expect(isLibreOffice('<Properties><Application>Microsoft Office Word</Application></Properties>')).toBe(false);
@@ -245,6 +257,20 @@ test.each(['LibreOffice/26.8', 'Microsoft Office Word'])('text typed right befor
   expect(await throughLibreOffice('A [a](g.md "t") or [b](g.md) end.\n', xml => xml.replace(/<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>/s, '$1'), application)).toBe('A a or [b](g.md) end.\n');
 });
 
+// Its text stays, after its mark, with other links between or none
+test('a link someone takes off its text leaves its title to no other link to the same address', async () => {
+  const unlinked = (count: number) => (xml: string) => { let k = 0; return xml.replace(/<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>/gs, (link, text: string) => k++ < count ? text : link); };
+  for (const application of ['LibreOffice/26.8', 'Microsoft Office Word']) {
+    expect(await throughLibreOffice('See [the report](r.pdf "Draft") and [the results](r.pdf).\n', unlinked(1), application)).toBe('See the report and [the results](r.pdf).\n');
+    expect(await throughLibreOffice('See [the report](r.pdf "Draft"), [more](a.pdf) and [the results](r.pdf).\n', unlinked(2), application)).toBe('See the report, more and [the results](r.pdf).\n');
+  }
+  // Nor in a file of an export that gave the second no mark of its own
+  const zip = await JSZip.loadAsync((await convertMdToDocx('See [the report](r.pdf "Draft") and [the results](r.pdf).\n')).docx), xml = unlinked(1)(await zip.file('word/document.xml')!.async('string')), properties = await zip.file('docProps/custom.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:bookmarkStart [^>]*"_MdWritten1_1"[^>]*>/, ''));
+  zip.file('docProps/custom.xml', properties.replace(/,(?:&quot;|")own(?:&quot;|"):true/, ''));
+  expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('See the report and [the results](r.pdf).\n');
+});
+
 test('a citation right after one import would write the same has a mark of its own', async () => {
   const xml = await (await JSZip.loadAsync((await convertMdToDocx('A [@a;@b] or [@a; @b] or [@a; @b].\n', { bibtex: '@book{a, title={A}}\n@book{b, title={B}}' })).docx)).file('word/document.xml')!.async('string');
   expect(xml.match(/_MdWritten\d+_\d+/g)).toHaveLength(3);
@@ -316,10 +342,20 @@ describe('a note and what refers to it again', () => {
     expect(await saved(notes(['_MdNote2_Copy_1', '_MdNote2_Copy_1_Copy_1']), pasted)).toBe(back);
     // By the paper's mark before its reference, which a copy's has a suffix over, however many their own have
     for (const marks of [['_MdNote2_Copy_1_Copy_1', '_MdNote2_Copy_1_Copy_1'], ['_MdNote2_Copy_1_Copy_1', '_MdNote2_Copy_1']]) expect(await saved(notes(marks), pasted)).toBe(back);
+    // But one that's moved, with a copy put after that mark, is the one with fewer
+    const moved = await saved([A, note(3, '_MdNote2_Copy_1_Copy_1', 'Note b. A changed copy.'), note(4, '_MdNote2_Copy_1', 'Note b.')], xml => xml.replace(/( end\.<\/w:t><\/w:r>)/, '$1' + reference(4)));
+    expect(moved).toBe('A[^a] b[^1] c[^b] d[^a] end.[^b]\n\n[^1]: Note b. A changed copy.\n\n[^a]: Note a.\n\n[^b]: Note b.\n');
     // And with no mark there, of as many suffixes, the later, as only a copy that was the first note has no more
     const swapped = await saved([note(2, '', 'New.'), note(3, '_MdNote2_Copy_1_Copy_1', 'Note b. A changed copy.'), note(4, '_MdNote2_Copy_1_Copy_1', 'Note b.')],
       xml => without(2)(xml).replace(/<w:bookmarkStart [^>]*"_MdWritten[^>]*>/g, '').replace(/(<w:footnoteReference w:id=")3/, '$14').replace('<w:r><w:t>A</w:t></w:r>', reference(2) + '$&' + reference(3)));
     expect(swapped).toBe('[^1]A[^2] b[^b] c[^b] d[^a] end.\n\n[^1]: New.\n\n[^2]: Note b. A changed copy.\n\n[^b]: Note b.\n');
+  });
+
+  test('are its own, not one\'s deleted right before it, where notes have no mark of their own', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('One[^a][^b] two.\n\n[^a]: Note a.\n\n[^b]: Note b.\n')).docx);
+    zip.file('word/document.xml', without(1)(await zip.file('word/document.xml')!.async('string')));
+    zip.file('word/footnotes.xml', (await zip.file('word/footnotes.xml')!.async('string')).replace(/<w:footnote w:id="1".*?<\/w:footnote>/s, '').replace(/<w:bookmark(?:Start|End)[^>]*>/g, ''));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('One[^b] two.\n\n[^b]: Note b.\n');
   });
 
   test('aren\'t one\'s someone added at the start of the next paragraph, past the mark of one that was deleted', async () => {
@@ -344,6 +380,7 @@ test('the mark of a link someone deleted changes no text in brackets after it', 
   for (const address of ['g.md', 'guide/@ann.md', '@ann.md']) {
     expect(await throughLibreOffice('See [the guide](' + address + ' "Title"), file [' + address + '].\n', xml => xml.replace(/<w:hyperlink.*?<\/w:hyperlink>/s, ''))).toBe('See , file [' + address + '].\n');
   }
+  expect(await throughLibreOffice('See [this][r], file \\[@ann.md].\n\n[r]: @ann.md\n', xml => xml.replace(/<w:hyperlink.*?<\/w:hyperlink>/s, ''))).toStartWith('See , file \\[@ann.md].\n');
 });
 
 // Where someone deletes a link's text, LibreOffice still writes the link,
@@ -352,8 +389,28 @@ test('the text after a link someone deleted is in none', async () => {
   const inLink = (xml: string) => xml.replace(/(<w:hyperlink [^>]*>).*?<\/w:hyperlink>(.*?)(<w:r>(?:(?!<\/w:r>).)* end\.<\/w:t><\/w:r>)/s, '$1$2$3</w:hyperlink>');
   const inField = (xml: string) => inLink(xml).replace(/<w:hyperlink [^>]*>(.*?)<\/w:hyperlink>/s, '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "g.md" \\l "p"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>$1<w:r><w:fldChar w:fldCharType="end"/></w:r>');
   for (const edit of [inLink, inField]) expect(await throughLibreOffice('A word [l](g.md#p) end. More.\n'.replace(' More.', ''), edit)).toBe('A word  end.\n');
+  // Where a line ends there too
+  expect(await throughLibreOffice('A word [l](g.md)\nmore end.\n', xml => xml.replace(/(<w:hyperlink [^>]*>).*?<\/w:hyperlink>(.*?)(<w:r><w:rPr><w:rStyle w:val="ManuscriptLineEnd"\/><\/w:rPr>.*?<\/w:r>)/s, '$1$2$3</w:hyperlink>'))).toBe('A word  more end.\n');
   // Or what someone typed over a link of code
   expect(await throughLibreOffice('A [`c`](g.md) end.\n', xml => xml.replace(/(<w:hyperlink [^>]*>).*?<\/w:hyperlink>/s, '$1<w:r><w:rPr><w:rStyle w:val="CodeChar"/></w:rPr><w:t>new</w:t></w:r></w:hyperlink>'))).toBe('A `new` end.\n');
+});
+
+// Which it moves to the start of a field's result as it saves its own file again
+test('a comment that ends right before a link someone deleted ends there', async () => {
+  const character = (type: string) => '<w:r><w:fldChar w:fldCharType="' + type + '"/></w:r>', field = (held: string) => character('begin') + '<w:r><w:instrText> HYPERLINK "g.md" \\l "p"</w:instrText></w:r>' + character('separate') + held + character('end');
+  const emptied = (xml: string) => xml.replace(/(<w:commentRangeEnd [^>]*>.*?<\/w:r>)(.*?)<w:hyperlink [^>]*>.*?<\/w:hyperlink>(.*?)(<w:r><w:t[^>]*> end\.<\/w:t><\/w:r>)/s, (_, end: string, between: string, after: string, text: string) => between + after + field(end + text));
+  const paper = (link: string) => 'A {==word==}{>>@Ann (2026-01-05 10:00) | Why?<<}' + link + ' end.\n\nSecond.\n\nThird {==one==}{>>@Bo (2026-01-05 11:00) | So.<<} here.\n';
+  expect(await throughLibreOffice(paper('[l](g.md#p)'), emptied)).toBe(paper(''));
+});
+
+test('a link right after one someone deleted keeps its own address', async () => {
+  const character = (type: string) => '<w:r><w:fldChar w:fldCharType="' + type + '"/></w:r>';
+  const emptied = (xml: string) => xml.replace(/<w:hyperlink [^>]*>.*?<\/w:hyperlink>(.*?)(<w:hyperlink .*?<\/w:hyperlink>)/s, (_, between: string, next: string) => between + character('begin') + '<w:r><w:instrText> HYPERLINK "g.md" \\l "p"</w:instrText></w:r>' + character('separate') + next + character('end'));
+  expect(await throughLibreOffice('A [l](g.md#p)[m](h.md) end.\n', emptied)).toBe('A [m](h.md) end.\n');
+  // And the first where it's the second that's gone, which LibreOffice writes the same way round
+  const second = (xml: string) => xml.replace(/(<w:bookmarkStart [^>]*"_MdLinkText[^>]*>)<w:hyperlink [^>]*>(.*?)<\/w:hyperlink>(.*?)(<w:hyperlink [^>]*>).*?<\/w:hyperlink>/s, (_, bookmark: string, held: string, between: string, next: string) =>
+    character('begin') + '<w:r><w:instrText> HYPERLINK "g.md" \\l "p"</w:instrText></w:r>' + character('separate') + next + bookmark + held + '</w:hyperlink>' + character('end') + between);
+  expect(await throughLibreOffice('A [l](g.md#p)[m](h.md) end.\n', second)).toBe('A [l](g.md#p) end.\n');
 });
 
 test('a link in a deletion is whole, to its own address, where LibreOffice wrote its first run in the next', async () => {
@@ -430,7 +487,7 @@ test('a link of thousands of lines takes time by their number', () => {
   const time = (lines: number) => {
     const held = Array.from({ length: lines }, (_, k) => [{ 'w:bookmarkStart': [], ':@': { '@_w:id': String(k), '@_w:name': '_MdLineEnd_' + k } }, { 'w:bookmarkEnd': [], ':@': { '@_w:id': String(k) } }, { 'w:r': [{ 'w:rPr': [{ 'w:rStyle': [], ':@': { '@_w:val': 'Style3' } }] }, { 'w:t': [{ '#text': ' line' }] }] }]).flat();
     const start = performance.now();
-    undoLibreOffice([{ 'w:p': [{ 'w:hyperlink': held, ':@': { '@_r:id': 'rId1' } }] }], new Set(), undefined, new Map(), () => undefined);
+    undoLibreOffice([{ 'w:p': [{ 'w:hyperlink': held, ':@': { '@_r:id': 'rId1' } }] }], new Set(), undefined, new Map(), new Map(), () => undefined);
     return performance.now() - start;
   };
   time(1000);

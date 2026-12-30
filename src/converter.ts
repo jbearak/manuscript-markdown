@@ -3331,7 +3331,8 @@ async function withoutLibreOffice(zip: JSZip, path: string, nodes: XmlNode[]): P
   const body = path === 'word/document.xml' ? '' : await readZipText(zip, 'word/document.xml') ?? '';
   const bookmarks = new Set(Array.from(body.matchAll(/<w:bookmarkStart\s[^>]*?w:name="([^"]*)"/g), match => match[1]));
   const equations = new Map<string, XmlNode>();
-  return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, mark => {
+  const comments = new Map(Array.from((await readZipText(zip, 'word/comments.xml') ?? '').matchAll(/<w:comment\s([^>]*)>(.*?)<\/w:comment>/gs), ([, attributes, text]) => [/w:id="([^"]*)"/.exec(attributes)?.[1] ?? '', attributes.replace(/\s*w:id="[^"]*"/, '') + text.replace(/<w:p\s[^>]*>/g, '')]));
+  return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, comments, mark => {
     const written = writtenOfMark(mark, layout);
     if (written === undefined || written.startsWith(AS_WRITTEN)) return undefined;
     const { latex, display } = equationOfMark(written);
@@ -4217,8 +4218,8 @@ function readParagraphLineFeeds(target: ContentItem[], start: number, block: boo
       own.forEach((item, k) => {
         if (item.type !== 'text' || !LINE_END_TEXT.has(item)) return;
         // One its paragraph starts or ends with, where someone split it there
-        // in Word, ends no line
-        const isAtEdge = (k === 0 && target[start - 1]?.type !== 'math' || k === own.length - 1) && !item.revision && item.commentIds.size === 0;
+        // in Word, ends no line, but one with text someone typed in it does
+        const isAtEdge = (k === 0 && target[start - 1]?.type !== 'math' || k === own.length - 1 && item.text === ' ') && !item.revision && item.commentIds.size === 0;
         item.text = item.text.replace(/^ /, isAtEdge ? '' : SOFT_LINE_END);
       });
     }
@@ -5847,7 +5848,7 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   // Those with the mark of each, as a copy someone pasted in LibreOffice has
   // it too, and how many suffixes it has there: one more than the original's,
   // and as LibreOffice opens a file, it adds one in every note but the first
-  const marked = new Map<string, { note: string; suffixes: number }[]>();
+  const marked = new Map<string, { note: string; suffixes: number; isFirst: boolean }[]>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
     let note = '', first = '';
     for (const [, kind, attributes, name] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)/g)) {
@@ -5860,10 +5861,9 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
       } else if (note) {
         const id = noteOfMark(asExported(name)), suffixes = name.match(/_Copy_\d+/g)?.length ?? 0;
         if (id === undefined) byBookmark.set(name, note);
-        // An original that's first now has the one it got before that at most
         else {
           if (!marked.has(id)) marked.set(id, []);
-          marked.get(id)!.push({ note, suffixes: note === first && suffixes > (id === '1' ? 0 : 1) ? Infinity : suffixes });
+          marked.get(id)!.push({ note, suffixes, isFirst: note === first && suffixes > (id === '1' ? 0 : 1) });
         }
       }
     }
@@ -5894,26 +5894,30 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     }
   }
   for (const [id, notes] of marked) {
-    // The original of those is the one after the paper's own mark, or has the
-    // fewest suffixes, and is the last with as many, as a copy that was the
-    // first note has one fewer for each time the file was opened
-    const [stretch, at] = own.get(id) ?? [[], 0], after = notes.length === 1 ? [] : notes.filter(({ note }) => stretch.includes(note, at));
-    byId.set(id, (after.length > 0 ? after : notes).reduce((best, next) => next.suffixes <= best.suffixes ? next : best).note);
+    // The original of those has the fewest suffixes, but a copy that's the
+    // first note has one fewer for each time the file was opened since. Where
+    // that leaves two, it's the one after the paper's own mark, or else not
+    // the first note.
+    const fewest = notes.reduce((least, { isFirst, suffixes }) => isFirst ? least : Math.min(least, suffixes), Infinity);
+    const likely = notes.filter(({ isFirst, suffixes }) => isFirst || suffixes === fewest), [stretch, at] = own.get(id) ?? [[], 0];
+    const after = likely.length === 1 ? [] : likely.filter(({ note }) => stretch.includes(note, at));
+    byId.set(id, (after.length > 0 ? after.reduce((best, next) => next.suffixes <= best.suffixes ? next : best) : likely[likely.length - 1]).note);
   }
   for (const stretch of stretches) {
     let before: string[] = [];
     for (const part of stretch) {
       if (typeof part === 'object') before.push(part.id);
       else if (unmarked.has(part)) {
-        // Past any other note's reference, which someone put between them
-        const id = before.find(id => !byId.has(id));
+        // The last, as one before that is a deleted note's, past any other
+        // note's reference, which someone put between them
+        const id = before.reverse().find(id => !byId.has(id));
         if (id !== undefined) byId.set(id, part);
         before = [];
       }
     }
   }
   // With none of its marks left, another program may have dropped them all
-  return { byId, byBookmark, isMarked: byId.size > 0 || !hasNotes || !!layout?.notes && own.size > 0 };
+  return { byId, byBookmark, isMarked: byId.size > 0 || !hasNotes || !!layout?.own && own.size > 0 };
 }
 
 // What the ID of a note export wrote has before it where the note was deleted
@@ -11213,7 +11217,7 @@ function writtenMarkNear(target: ContentItem[]): ReturnType<typeof writtenMarkBe
     const item = target[k];
     if (item.type !== 'text' || item.href) return before;
   }
-  return { ...before, writtenMark: mark.name };
+  return { ...before, writtenMark: mark.name + AFTER_TEXT };
 }
 /** And of the emphasis it's in (see aloneMarkName) */
 const aloneBefore = (target: ContentItem[]): { alone?: Emphasis[] } => {
@@ -12674,7 +12678,7 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       if (item.type === 'citation') {
         if (item.pandocKeys.join('; ') !== imported || textAfter !== undefined && !withoutTextAfter(content, k, ' ' + textAfter)) continue;
         item.pandocKeys = pandocKeys;
-      } else if (/(?:^| )-?@/.test(imported) && !source.replace(/^\(<?/, '(').startsWith('(' + imported) && item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
+      } else if (/(?:^| )-?@/.test(imported) && source.includes('@') && !source.replace(/^\(<?/, '(').startsWith('(' + imported) && item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
         // One whose entries the bibliography hasn't, which Word has as text,
         // after any typed right before it, and not the address of a link
         // someone deleted

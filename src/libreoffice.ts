@@ -15,7 +15,9 @@ export const isLibreOffice = (text: string | undefined): boolean => /<(?:\w+:)?A
 export const lineEndMarkName = (mark: number): string => '_MdLineEnd_' + mark;
 /** The name of the bookmark around a link's text whose end LibreOffice loses
  *  where it saves its own file again (see withLinkTexts in md-to-docx.ts) */
-export const linkTextName = (mark: number): string => '_MdLinkText' + mark;
+export const linkTextName = (mark: number, href: string): string => (/^[^#]+#/.test(href) ? PLACE_TEXT : '_MdLinkText') + mark;
+// That of one to a place in a page or a file, which it writes as a field
+const PLACE_TEXT = '_MdLinkTextPlace';
 const isLineEndMark = (name: string): boolean => /^_MdLineEnd_\d+$/.test(name);
 
 /** A hash of `text`, of five small letters and digits */
@@ -202,11 +204,26 @@ function linkEnd(nodes: XmlNode[], from: number, style: string): number {
 /** Whether `held`, what a link holds, is text that isn't in one: LibreOffice
  *  has a style on all of a link's text, but where someone deletes that, it
  *  still writes the link, around the text after it, or what they typed, which
- *  has code's style where that was code */
+ *  has code's style where that was code, as a line's end has its own */
 const isAfterDeletedLink = (held: XmlNode[]): boolean => {
   const pieces = withoutChanges(held).filter(node => !holdsNothing(node) && !isCommentEdge(node) && !isOfField(node));
-  return pieces.length > 0 && pieces.every(node => isText(node) && ['', 'codechar'].includes(styleOf(node).toLowerCase()));
+  return pieces.length > 0 && pieces.every(node => isText(node) && ['', 'codechar', 'manuscriptlineend'].includes(styleOf(node).toLowerCase()));
 };
+
+/** Whether the text of a link in a link to a place, whose nodes are `held`,
+ *  is of the outer one. LibreOffice writes two so, the one to a place around
+ *  the other, where someone deleted the text of either, and in a deletion.
+ *  The bookmark around the text that's left (see linkTextName) says which it
+ *  is, or the one of the text that's gone, which ends before any. */
+function isOfPlace(held: XmlNode[]): boolean {
+  const text = held.findIndex(node => !holdsNothing(node) && !isCommentEdge(node)), lead = text === -1 ? held : held.slice(0, text);
+  const ended = new Set(lead.filter(node => node['w:bookmarkEnd'] !== undefined).map(node => attributeOf(node, 'id')));
+  const bookmarks = lead.filter(node => attributeOf(node, 'name').startsWith('_MdLinkText')), toPlace = (node: XmlNode) => attributeOf(node, 'name').startsWith(PLACE_TEXT);
+  const own = bookmarks.find(node => !ended.has(attributeOf(node, 'id')));
+  if (own) return toPlace(own);
+  if (held.some(node => node['w:del'] !== undefined) && held.every(node => node['w:del'] !== undefined || holdsNothing(node) || isCommentEdge(node))) return true;
+  return bookmarks.length > 0 && !toPlace(bookmarks[bookmarks.length - 1]);
+}
 
 /** The bookmark (see linkTextName) around the text of a link: its ID, where
  *  one starts in its `lead`, or right before it, which is at `start` of
@@ -233,6 +250,8 @@ function linkTextEnd(nodes: XmlNode[], from: number, bookmark: string | undefine
   const isEnd = (node: XmlNode) => node['w:bookmarkEnd'] !== undefined && attributeOf(node, 'id') === bookmark;
   let end = from;
   while (end < nodes.length && !isEnd(nodes[end])) {
+    // The end of a field the link is in
+    if (characterOf(nodes[end]) === 'end') return -1;
     if (nodes[end]['w:hyperlink'] !== undefined || characterOf(nodes[end]) === 'begin') {
       const isLink = nodes[end]['w:hyperlink'] !== undefined, next = isLink ? asXmlNodes(nodes[end]['w:hyperlink']) : nodes;
       for (let k = isLink ? 0 : end; k < next.length && (holdsNothing(next[k]) || isCommentEdge(next[k]) || isOfField(next[k])); k++) if (isEnd(next[k])) return end;
@@ -241,8 +260,24 @@ function linkTextEnd(nodes: XmlNode[], from: number, bookmark: string | undefine
     end++;
   }
   if (end === nodes.length) return undefined;
-  while (++end < nodes.length && isTyped(nodes[end]) && !isEmptyRun(nodes[end]) && !isOwnPiece(nodes[end]));
-  return end;
+  // Which goes before the marks there, of the piece after it
+  const text = ++end;
+  while (end < nodes.length && isBookmark(nodes[end])) end++;
+  const typed = end;
+  while (end < nodes.length && isTyped(nodes[end]) && !isEmptyRun(nodes[end]) && !isOwnPiece(nodes[end])) end++;
+  if (end > typed) spliceAll(nodes, text, 0, nodes.splice(typed, end - typed));
+  return text + end - typed;
+}
+
+/** Puts the marks of how the paper writes a piece that end the first `end`
+ *  of a link's `held` last there. Returns how many nodes they are. */
+function marksOfNext(held: XmlNode[], end: number): number {
+  let from = end;
+  while (from > 0 && isBookmark(held[from - 1])) from--;
+  const last = held.slice(from, end), ids = new Set(last.filter(node => attributeOf(node, 'name').startsWith('_MdWritten')).map(node => attributeOf(node, 'id')));
+  const marks = last.filter(node => ids.has(attributeOf(node, 'id')));
+  spliceAll(held, from, last.length, [...last.filter(node => !marks.includes(node)), ...marks]);
+  return marks.length;
 }
 
 /** A paragraph's nodes, with a note, a picture or an equation right after a
@@ -286,6 +321,8 @@ function withLinksApart(nodes: XmlNode[]): XmlNode[] {
     }
     // With a comment's end after its own text, and any comment on what's out
     while (end < held.length && isCommentEnd(held[end])) end++;
+    // And with no mark after its text, which is of the piece after it
+    if (own !== -1) end -= marksOfNext(held, end);
     if (own !== -1 || end > 0 && held.slice(end).every(node => holdsNothing(node) || isOwnPiece(node) || isCommentEdge(node))) pushAll(out, held.splice(end));
     if (after !== -1 || own === -1 && isAfterLink) {
       const to = after !== -1 ? after : linkEnd(nodes, from, style);
@@ -302,6 +339,20 @@ function withLinksApart(nodes: XmlNode[]): XmlNode[] {
   return out.some(node => node['w:hyperlink'] !== undefined) ? withMarksInOrder(out) : out;
 }
 
+/** Takes three references to a comment in one run out of a paragraph's
+ *  `nodes`, as LibreOffice writes after a link to a place whose text someone
+ *  deleted, or at the start of the next paragraph, where the comment is the
+ *  same as one there or in the paragraph `before`, by what each of `comments`
+ *  says */
+function withoutRepeatedComments(nodes: XmlNode[], before: XmlNode[], comments: ReadonlyMap<string, string>): void {
+  const runs = (held: XmlNode[]): XmlNode[] => held.flatMap(node => node['w:r'] !== undefined ? [node] : runs(asXmlNodes(node['w:hyperlink'] ?? node['w:ins'] ?? node['w:del'])));
+  const referencesIn = (run: XmlNode) => asXmlNodes(run['w:r']).filter(child => child['w:commentReference'] !== undefined).map(child => comments.get(attributeOf(child, 'id')));
+  const all = runs(nodes), repeated = all.filter(run => { const said = referencesIn(run); return said.length > 2 && said.length % 3 === 0 && said[0] !== undefined; });
+  if (repeated.length === 0) return;
+  const others = new Set([...runs(before), ...all.filter(run => !repeated.includes(run))].flatMap(referencesIn));
+  for (const run of repeated) if (referencesIn(run).every(said => others.has(said))) run['w:r'] = asXmlNodes(run['w:r']).filter(child => child['w:commentReference'] === undefined);
+}
+
 /** A paragraph's nodes, with each link to a place in a page or a file, which
  *  LibreOffice writes as a field that ends after the link's first run, over
  *  all its text, which is still in the field's style, and with the mark of
@@ -309,6 +360,10 @@ function withLinksApart(nodes: XmlNode[]): XmlNode[] {
  *  field's start is in the change, and comes out of it. */
 function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNode[] {
   const nodes = paragraph.flatMap(node => {
+    // The start of the next, where the one before it has a comment
+    const link = asXmlNodes(node['w:hyperlink']), next = link.findIndex((run, k) => characterOf(run) === 'begin' && /^\s*HYPERLINK\s/.test(link.slice(k).map(instructionIn).join('')));
+    return next === -1 ? [node] : [node, ...link.splice(next)];
+  }).flatMap(node => {
     const held = changedIn(node).length > 0 ? withoutChanges([node]) : [];
     if (!held.length || !held.every(isOfField) || !/^\s*HYPERLINK\s/.test(held.map(instructionIn).join(''))) return [node];
     for (const child of held.flatMap(run => asXmlNodes(run['w:r']))) if (child['w:delInstrText'] !== undefined) [child['w:instrText'], child['w:delInstrText']] = [child['w:delInstrText'], undefined];
@@ -322,15 +377,17 @@ function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNo
     else if (type === 'separate' && depth === 1) from = out.length + 1;
     else if (depth === 1 && from === -1 && nodes[k]['w:r'] !== undefined) instruction += instructionIn(nodes[k]);
     if (type === 'end' && depth > 0 && --depth === 0 && from !== -1 && /^\s*HYPERLINK\s/.test(instruction)) {
-      // In a deletion, the first run can be in the next link too
       let first = from;
       while (first < out.length && (holdsNothing(out[first]) || isCommentEdge(out[first]))) first++;
-      if (out[first]?.['w:hyperlink'] !== undefined) spliceAll(out, first, 1, asXmlNodes(out[first]['w:hyperlink']));
-      if (isAfterDeletedLink(out.slice(from))) {
-        spliceAll(out, begin, from - begin, out.slice(begin, from).filter(isBookmark));
+      const inner = asXmlNodes(out[first]?.['w:hyperlink']);
+      const isOwn = isOfPlace(inner);
+      if (inner.length > 0 && isOwn) spliceAll(out, first, 1, inner);
+      if (inner.length > 0 && !isOwn || isAfterDeletedLink(out.slice(from))) {
+        spliceAll(out, begin, from - begin, out.slice(begin, from).filter(node => isBookmark(node) || isCommentEdge(node)));
         continue;
       }
-      const style = linkStyleOf(out.slice(from)), bookmark = linkTextOf(out.slice(from), out, from);
+      // All its text can be after it, where a comment ends right before it
+      const style = linkStyleOf(out.slice(from)) || styleOf(nodes[k]), bookmark = linkTextOf(out.slice(from), out, from);
       const end = Math.max(linkEnd(nodes, k + 1, style), linkTextEnd(nodes, k + 1, bookmark, node => isLinkText(node, style)) ?? nodes.length);
       const held = [...out.splice(from), ...nodes.slice(k + 1, end)];
       restoreRunStyles(held, code);
@@ -592,9 +649,11 @@ function restoreAlignments(table: XmlNode[]): void {
  *  - equations (see restoreEquations)
  *  - a section break after a rule or a bibliography (see withBreakApart)
  *  - how an equation's cell is aligned (see restoreAlignments)
+ *  - a comment it wrote several times, by what each of `comments` says (see
+ *    withoutRepeatedComments)
  *  - marks at one place (see withMarksInOrder), and a paragraph's own (see
  *    withOwnMarksFirst) */
-export function undoLibreOffice(nodes: XmlNode[], bookmarks: Set<string>, code: CodeLook | undefined, pictures: ReadonlyMap<string, string>, exported: ExportedEquation): XmlNode[] {
+export function undoLibreOffice(nodes: XmlNode[], bookmarks: Set<string>, code: CodeLook | undefined, pictures: ReadonlyMap<string, string>, comments: ReadonlyMap<string, string>, exported: ExportedEquation): XmlNode[] {
   const paragraphs: XmlNode[] = [], links: XmlNode[] = [], drawings: XmlNode[] = [], tables: XmlNode[] = [];
   const pending = [nodes];
   while (pending.length > 0) {
@@ -615,7 +674,13 @@ export function undoLibreOffice(nodes: XmlNode[], bookmarks: Set<string>, code: 
     }
   }
   for (const table of tables) restoreAlignments(asXmlNodes(table['w:tbl']));
+  paragraphs.forEach((paragraph, k) => withoutRepeatedComments(asXmlNodes(paragraph['w:p']), asXmlNodes(paragraphs[k - 1]?.['w:p']), comments));
   for (const paragraph of paragraphs) paragraph['w:p'] = withOwnMarksFirst(withLinksApart(withWholeLinks(withCommentsBeforeResults(asXmlNodes(paragraph['w:p'])), code)));
+  // An equation whose mark was in the link before it
+  if (links.length > 0) for (const paragraph of paragraphs) {
+    const held = asXmlNodes(paragraph['w:p']);
+    if (held.some(node => node['m:oMath'] !== undefined) && held.some(node => node['w:hyperlink'] !== undefined)) restoreEquations(held, exported);
+  }
   for (const link of links) {
     const held = asXmlNodes(link['w:hyperlink']), anchor = attributeOf(link, 'anchor');
     restoreRunStyles(held, code);

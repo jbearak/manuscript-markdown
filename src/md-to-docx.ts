@@ -725,7 +725,7 @@ export interface DocxGenState {
   trackedNoteReference?: boolean;    // whether a note reference sits in a tracked change
   ownedNoteLabels?: Set<string>;     // note labels whose Word note reference has been written
   noteRevision?: 'addition';         // set while generating inserted content
-  layouts?: { document: NotedLayout; blocks: Map<string, number>; written: Map<string, number>; marks: number; definitions: ReadonlySet<string>; placeTexts: ReadonlyMap<string, string>; dates: Record<string, string>; marked: { href?: string; citation?: string } }; // how the paper lays out its blocks (see block-layout.ts)
+  layouts?: { document: NotedLayout; blocks: Map<string, number>; written: Map<string, number>; marks: number; definitions: ReadonlySet<string>; placeTexts: ReadonlyMap<string, string>; dates: Record<string, string>; marked: Set<string> }; // how the paper lays out its blocks (see block-layout.ts)
   nextBookmarkId: number; // counter for unique bookmark IDs within footnotes/endnotes XML
   captions: CaptionOptions; // the words a caption shows and where it goes, from the frontmatter (see captions.ts)
   captionNumbering: CaptionNumbering;
@@ -2000,9 +2000,9 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const inField = result.textAfter === undefined ? undefined : (run.keys ?? []).flatMap((key, k) => bibEntries?.has(key) ? [k] : []);
       const imported = inField ? citationAsImported({ keys: inField.map(k => run.keys![k]), modifiers: inField.map(k => run.modifiers?.[k] ?? {}) })
         : !result.missingKeys?.length ? citationAsImported(run) : result.text?.slice(1, -1);
-      // Or right after one so marked that import writes the same (see linkMark)
-      const isMarked = imported !== undefined && (imported !== run.text || !inField && !!result.missingKeys?.length || imported === state.layouts?.marked.citation);
-      if (state.layouts) state.layouts.marked.citation = isMarked ? imported : undefined;
+      // Or after one so marked that import writes the same (see linkMark)
+      const isMarked = imported !== undefined && (imported !== run.text || !inField && !!result.missingKeys?.length || !!state.layouts?.marked.has('[' + imported));
+      if (isMarked) state.layouts?.marked.add('[' + imported);
       if (isMarked) xml += writtenMark(JSON.stringify([run.text, imported, ...result.textAfter === undefined ? [] : [result.textAfter]]), state);
       xml += result.xml;
       if (state.citationText.trimmed && !state.citationText.warned) {
@@ -2978,13 +2978,13 @@ const isLinkRewritten = (run: MdRun): boolean => run.href !== undefined
   && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href || !keepsAddress(run.href));
 
 /** The mark before that link, but not before a reference to a definition the
- *  layouts don't hold, which import has nowhere to write. One right after a
- *  link with a mark, to the same address, has its own too: were that one
- *  deleted, its mark, left behind, would be this one's. */
+ *  layouts don't hold, which import has nowhere to write. One after a link
+ *  with a mark, to the same address, has its own too: were that one deleted,
+ *  its mark, left behind, would be this one's. */
 function linkMark(run: MdRun, state: DocxGenState): string {
   if (!state.layouts || run.linkTail === undefined || run.linkDefinition !== undefined && !state.layouts.definitions.has(run.linkDefinition)) return '';
-  const isMarked = isLinkRewritten(run) || run.href === state.layouts.marked.href;
-  state.layouts.marked.href = isMarked ? run.href : undefined;
+  const isMarked = isLinkRewritten(run) || state.layouts.marked.has('(' + run.href);
+  if (isMarked) state.layouts.marked.add('(' + run.href);
   return isMarked ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
 }
 
@@ -3000,16 +3000,16 @@ const PIECE = /<w:hyperlink |<m:oMath|<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr
 function withLinkTexts(xml: string, state: DocxGenState, relationships: ReadonlyMap<string, string>): string {
   const { layouts } = state;
   if (!layouts) return xml;
-  const places = new Set([...relationships].flatMap(([href, id]) => href.includes('#') ? [id] : []));
+  const hrefs = new Map([...relationships].map(([href, id]) => [id, href]));
   let next = -1;
   return xml.replace(HYPERLINK_RE, (link: string, id: string, text: string, at: number) => {
-    const isCut = (places.has(id) || at === next) && (text.match(/<w:r>|<m:oMath>/g)?.length ?? 0) > 1;
+    const href = hrefs.get(id) ?? '', isCut = (href.includes('#') || at === next) && (text.match(/<w:r>|<m:oMath>/g)?.length ?? 0) > 1;
     EDGES.lastIndex = at + link.length;
     EDGES.exec(xml);
     PIECE.lastIndex = next = EDGES.lastIndex;
     if (!PIECE.test(xml) && !isCut) return link;
     const bookmark = state.nextBookmarkId++;
-    return '<w:bookmarkStart w:id="' + bookmark + '" w:name="' + linkTextName(layouts.marks++) + '"/>' + link + '<w:bookmarkEnd w:id="' + bookmark + '"/>';
+    return '<w:bookmarkStart w:id="' + bookmark + '" w:name="' + linkTextName(layouts.marks++, href) + '"/>' + link + '<w:bookmarkEnd w:id="' + bookmark + '"/>';
   });
 }
 
@@ -3030,12 +3030,12 @@ function layoutProps(state: DocxGenState): CustomPropEntry[] {
     return id !== undefined && commentIds.has(id);
   });
   const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name])), state.consecutiveReplyParaIds), { end, usualEnd, ...own } = document;
-  const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...state.footnoteEntries.length > 0 ? { notes: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
+  const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
     const block = JSON.parse(key) as BlockLayout;
     const own = { ...block, ...block.above ? { above: placed(block.above) } : {}, ...block.below ? { below: placed(block.below) } : {} };
     // One import would refuse goes, as it refuses all with it
     return isBlockLayout(own) ? own : {};
-  }), ...written.size > 0 ? { written: [...written.keys()] } : {} };
+  }), ...written.size > 0 ? { written: [...written.keys()], own: true as const } : {} };
   return chunkCustomProps(LAYOUT_PROPERTY, JSON.stringify(layout), 4000);
 }
 
@@ -5982,7 +5982,7 @@ export async function convertMdToDocx(
     noteImageRelationships: new Map(),
     noteNextRId: 1,
     footnoteCrossRefLabels: new Set(),
-    layouts: options?.keepLayout === false ? undefined : { document: documentLayout, blocks: new Map(), written: new Map(), marks: 0, definitions: heldDefinitions, placeTexts, dates: {}, marked: {} },
+    layouts: options?.keepLayout === false ? undefined : { document: documentLayout, blocks: new Map(), written: new Map(), marks: 0, definitions: heldDefinitions, placeTexts, dates: {}, marked: new Set() },
     nextBookmarkId: 0,
     captions,
     captionNumbering: new CaptionNumbering(captions),
