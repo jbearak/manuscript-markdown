@@ -198,6 +198,12 @@ describe('an edit in Word changes only what was edited', () => {
       .toBe(paper.replace('The end.', 'The {++very ++}{--end--}.'));
   });
 
+  it('text added with changes tracked, before emphasis in other forms', async () => {
+    const paper = 'Alpha __beta__ and <i>gamma</i>, **{++delta++}**, _x_ *y* **z**.\n';
+    const change = '<w:ins w:id="901" w:author="Bo" w:date="2024-05-06T07:08:00Z"><w:r><w:t xml:space="preserve">New </w:t></w:r></w:ins>';
+    expect(await back(await edited(await toWord(paper), xml => xml.replace(/<w:r>(?=<w:t[^>]*>Alpha )/, run => change + run)))).toBe('{++New ++}' + paper);
+  });
+
   it('a note and a comment added before the others, which Word numbers again', async () => {
     const paper = 'A b.\n\nC[^x] {#ann}c{/ann} {==e==}{>>f<<}.\n\n{#ann>>x<<}\n\nD[^1] and[^x].\n\n[^1]: One.\n\n[^x]: Two.\n';
     const zip = await JSZip.loadAsync(await toWord(paper));

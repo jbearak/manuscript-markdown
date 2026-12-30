@@ -15,7 +15,7 @@ const dir = mkdtempSync(join(tmpdir(), 'tracked-captions-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 for (const name of ['a.png', 'b.png']) writeFileSync(join(dir, name), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
 
-const bibtex = '@article{smith2020, author={Smith, A}, title={T}, journal={J}, year={2020}}\n';
+const bibtex = [['smith2020', 'Smith, A'], ['doe2021', 'Doe, B']].map(([key, author]) => '@article{' + key + ', author={' + author + '}, title={T}, journal={J}, year={' + key.slice(-4) + '}}\n').join('');
 const toWord = (markdown: string) => convertMdToDocx(markdown, { sourceDir: dir, bibtex });
 const documentOf = async (docx: Uint8Array) => (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
 
@@ -64,6 +64,8 @@ describe('a change tracked in Word in a caption', () => {
     const paper = '![Rates _by_ __region__ &mdash; and\nyear `` a `` [x][ref]](a.png){#fig-a}\n\n[ref]: https://e.com/a\n';
     const { markdown } = await edited(replaced('Rates ', deleted('Rates') + added('Counts') + run(' ')), paper);
     expect(markdown).toBe(paper.replace('Rates', '{~~Rates~>Counts~~}'));
+    const indented = '![Rates by\n  _region_](a.png){#fig-a}\n';
+    expect((await edited(replaced('Rates by', run('Counts by')), indented)).markdown).toBe(indented.replace('Rates', 'Counts'));
   });
 
   test('keeps who made each change, in a diagram\'s caption too', async () => {
@@ -71,6 +73,13 @@ describe('a change tracked in Word in a caption', () => {
     for (const paper of [diagram, '![Rates by {++age group++}{@Ann}](a.png){#fig-a}\n']) {
       const { markdown } = await edited(xml => xml.replace(/(<w:ins [^>]*><w:r><w:t)>age group<\/w:t><\/w:r><\/w:ins>/, (_all, start) => start + ' xml:space="preserve">age </w:t></w:r></w:ins>' + added('group').replace(/ w:date="[^"]*"/, '')), paper);
       expect(markdown).toBe(paper.replace('{++age group++}{@Ann}', '{++age ++}{@Ann}{++group++}{@Bo}'));
+    }
+    const equation = diagram.replace(' by {++age group++}{@Ann}', ' $x{++y++}{@Ann}$');
+    expect((await edited(xml => xml.replace('w:author="Ann"', 'w:author="Bo"'), equation)).markdown).toBe(equation.replace('@Ann', '@Bo'));
+    // And how the paper writes the rest, where nobody changed it
+    for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++}==} [@smith2020;@doe2021]']) {
+      const paper = diagram.replace('Rates by {++age group++}{@Ann}', caption);
+      expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
     }
   });
 
@@ -83,7 +92,7 @@ describe('a change tracked in Word in a caption', () => {
   });
 
   test('a citation deleted in the Markdown is one again where the change is rejected', async () => {
-    for (const caption of ['Rates {--[@smith2020]--}', 'Rates {~~by [@smith2020] year~>*now*~~}']) {
+    for (const caption of ['Rates {--[@smith2020]--}', 'Rates {~~by [@smith2020] year~>*now*~~}', '{--*[@smith2020]*--} by', 'Rates *{--[@smith2020]--}*', 'Rates {--**by [@smith2020] [**--}']) {
       for (const paper of ['![' + caption + '](a.png){#fig-a}\n', '| a |\n|---|\n| b |\n\n: ' + caption + ' {#tbl-a}\n']) expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
     }
   });
@@ -107,7 +116,7 @@ test('a paragraph added after a picture whose caption is above it is that paragr
 });
 
 test('a caption in a section keeps a link from the section\'s folder as it was', async () => {
-  const section = '![S [l](data.csv "T") one\nwrapped, [r] and _two_](a.png){#fig-s}\n\n| a |\n|---|\n| b |\n\n: S [l](data.csv) _one_\nwrapped {#tbl-s}\n\n[r]: other.csv\n';
+  const section = '![S [l $x$ m](data.csv "T") one\nwrapped, [r] and _two_](a.png){#fig-s}\n\n| a |\n|---|\n| b |\n\n: S [l](data.csv) _one_\nwrapped {#tbl-s}\n\n[r]: other.csv\n';
   mkdirSync(join(dir, 'parts'));
   writeFileSync(join(dir, 'parts', 'one.md'), section);
   writeFileSync(join(dir, 'parts', 'a.png'), readFileSync(join(dir, 'a.png')));
@@ -135,6 +144,11 @@ describe('a caption import can\'t read as one', () => {
     expect(markdown).toBe('![A "map"](a.png){.wide width=2in}\n\n![B](b.png){#fig-b}\n');
   });
 
+  test('stays deleted, and its image keeps what a title in quotes says', async () => {
+    const { markdown } = await edited(xml => xml.replace(captionWith(xml, '>A<'), ''), '![A](a.png){#fig-a title="Chart number=1 or 2" number=A1 width=2in}\n');
+    expect(markdown).toBe('![A](a.png){title="Chart number=1 or 2" width=2in}\n');
+  });
+
   test('and an image export gave no caption keeps its label', async () => {
     const paper = '- ![A](a.png){#fig-a}\n\n![B](b.png){#fig-b}\n';
     expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
@@ -150,6 +164,8 @@ describe('a caption with CriticMarkup', () => {
     expect(caption).toMatch(/<w:ins [^>]*><w:r><w:rPr><w:i\/><\/w:rPr><w:t>for<\/w:t><\/w:r><\/w:ins>/);
     expect(xml).toContain('descr="Rates of old years, x."');
     expect(renderWithPlugin(FIGURE)).toContain('alt="Rates of old years, ."');
+    // In a highlight too
+    expect(await documentOf((await toWord('![Rates {==by {++new ++}[@smith2020] *age*==}](a.png){#fig-a}\n')).docx)).toContain('descr="Rates by age"');
   });
 
   test('and has what a caption can\'t hold as text, in the change it\'s in', async () => {
@@ -165,7 +181,7 @@ describe('a caption with CriticMarkup', () => {
 });
 
 test('a link or a line end in a caption leaves every caption as it was', async () => {
-  for (const caption of ['By [link](https://e.com/a)', 'By\nyear', 'See https://e.com/b.', '*A **b** c*']) {
+  for (const caption of ['By [link](https://e.com/a)', 'By\nyear', 'See https://e.com/b.', '*A **b** c*', 'By [link](https://e.com/a\n"Title") a', 'By [@smith2020;\n@doe2021]', '[l](https://e.com/a "T") a[^n]', '&nbsp;By&nbsp;']) {
     const paper = '![' + caption + '](a.png){#fig-a}\n\n![B](b.png){#fig-b}\n\n| a |\n|---|\n| b |\n\n: ' + caption + ' {#tbl-a}\n\nSee @fig-b and @tbl-a.\n';
     expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
   }

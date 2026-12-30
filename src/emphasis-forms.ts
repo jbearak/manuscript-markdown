@@ -17,9 +17,11 @@ import { charactersOf, delimitersIn } from './written-characters';
  *  a highlight's == or {==, a change's {++ or {--, {>> for a comment's {==
  *  or {# for its {#1}, and after them a >> for each comment's text by its ID
  *  that the emphasis ends after, as **a {#1}b{/1}{#1>>c<<}**, which import
- *  writes after the emphasis. One in emphasis of its own kind, as **b** in
- *  **a **b** c**, which Word doesn't have, is by the characters of the text
- *  it's from and up to. */
+ *  writes after the emphasis. A change with no emphasis around the same text
+ *  counts apart, from -1 down, so that one someone tracks in Word leaves the
+ *  emphasis after it its numbers. One in emphasis of its own kind, as **b**
+ *  in **a **b** c**, which Word doesn't have, is by the characters of the
+ *  text it's from and up to. */
 export type EmphasisForms = Array<[number, string[]] | [from: number, forms: [string], to: number]>;
 
 /** The forms of most of the paper's emphasis, where that's not * */
@@ -129,6 +131,12 @@ function groupsOf(markdown: string, again: Span[] = [], bodies: Array<[number, n
   return groups.filter(({ forms }) => forms.some(form => form !== '{>>' && form !== '{#'));
 }
 
+/** Gives each of a paragraph's or table's groups, in turn, its number */
+function numberer(): (group: Group) => number {
+  let emphasis = 0, changes = 0;
+  return ({ forms }) => forms.every(form => /^\{(?:>>|#|\+\+|--)/.test(form)) ? --changes : emphasis++;
+}
+
 // A change's credit after it, and after its opener, until all the Markdown
 // is written
 const CREDIT_AT = /\{@[^{}]*\}/y;
@@ -164,15 +172,15 @@ export function usualEmphasis(texts: readonly string[]): UsualEmphasis | undefin
  *  the form import gives it, or undefined with none */
 export function emphasisForms(texts: readonly string[], usual: UsualEmphasis = {}): EmphasisForms | undefined {
   const found: EmphasisForms = [], within: EmphasisForms = [];
-  let count = 0, length = 0;
+  const numberOf = numberer();
+  let length = 0;
   for (const text of texts) {
     const again: Span[] = [], bodies: Array<[number, number]> = [], groups = holdsEmphasis(text) ? groupsOf(text, again, bodies) : [];
     const starts = new Map(bodies.map(([start, end]) => [end, start]));
-    for (const { forms, closer } of groups) {
-      const own = [...forms];
+    for (const group of groups) {
+      const { forms, closer } = group, own = [...forms], number = numberOf(group);
       for (let at = starts.get(closer[0]); at !== undefined; at = starts.get(at)) own.push('>>');
-      if (own.join() !== usualForms(forms, usual).join()) found.push([count, own]);
-      count++;
+      if (own.join() !== usualForms(forms, usual).join()) found.push([number, own]);
     }
     const at = charactersIn(text).map(character => character.at);
     for (const { form, opener, closer } of again) {
@@ -220,7 +228,7 @@ function emphasisAgainWriter(paper: EmphasisForms | undefined): (markdown: strin
  *  paper's forms, where it reads the same */
 export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmphasis = {}): (markdown: string) => string {
   const papers = new Map(paper?.flatMap(entry => entry.length === 2 ? [entry] : []));
-  let count = 0;
+  const numberOf = numberer();
   const writeAgain = emphasisAgainWriter(paper);
   const write = (markdown: string): string => {
     // Import writes tags where it has other emphasis beside, as in *a*<b>b</b>
@@ -228,7 +236,7 @@ export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmp
     const changes: Array<Array<[number, number, string]>> = [], bodies: Array<[number, number]> = [], groups = groupsOf(markdown, [], bodies);
     const ends = new Map(bodies);
     for (const group of groups) {
-      const all = papers.get(count++), own = all?.filter(form => form !== '>>');
+      const all = papers.get(numberOf(group)), own = all?.filter(form => form !== '>>');
       // Where the comments' text it ends after does
       let end = group.closer[1];
       for (let k = own?.length ?? 0; k < (all?.length ?? 0) && ends.has(end); k++) end = ends.get(end)!;

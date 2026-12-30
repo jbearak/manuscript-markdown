@@ -2520,8 +2520,8 @@ function tableCaptionTokens(content: string, children: Token[]): CaptionLabel & 
     const end = caption[caption.length - 1];
     if (end.type === 'softbreak' || end.type === 'hardbreak') {
       caption.pop();
-    } else if (end.type === 'text' && /\s$/.test(end.content)) {
-      const text = end.content.trimEnd();
+    } else if (end.type === 'text' && /[^\S\u00a0]$/.test(end.content)) {
+      const text = end.content.replace(/[^\S\u00a0]+$/, '');
       if (text) {
         caption[caption.length - 1] = Object.assign(Object.create(Object.getPrototypeOf(end)), end, { content: text });
         break;

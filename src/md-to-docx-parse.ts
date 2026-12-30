@@ -1404,21 +1404,20 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
 }
 
 /** The inline tokens `children` as they read before their tracked changes
- *  and without their comments, with the text a comment is on, as {==text==},
- *  and deleted text read as their own tokens. A figure's alt text takes
+ *  and without their comments, with the text in a highlight or a comment's
+ *  range and deleted text read as their own tokens. A figure's alt text takes
  *  this one of a change's two texts, as what Word has of a caption someone
  *  changes there stays as it was (see readCaptions in converter.ts). */
 function beforeChanges(children: ManuscriptToken[]): ManuscriptToken[] {
-  const isComment = (child: ManuscriptToken | undefined) => child?.criticType === 'critic_comment';
   const read = (content: string, { references, inLinkText }: ManuscriptToken) =>
     beforeChanges(getCriticInnerMarkdownIt().parseInline(content, { references: referencesInChange(content, references), inLinkText }).flatMap(token => token.children ?? []));
-  return children.flatMap((child, k) => {
+  return children.flatMap(child => {
     if (child.criticMathParts) {
       const content = child.criticMathParts.map(part => part.type === 'addition' || part.type === 'comment' ? '' : part.type === 'substitution' ? part.oldContent : part.content).join('');
       return [Object.assign(Object.create(Object.getPrototypeOf(child)) as ManuscriptToken, child, { content })];
     }
-    if (isComment(child) || child.criticType === 'critic_add') return [];
-    if (child.criticType === 'critic_del' || child.criticType === 'critic_highlight' && isComment(children[k + 1])) return read(child.content, child);
+    if (child.criticType === 'critic_comment' || child.criticType === 'critic_add') return [];
+    if (child.criticType === 'critic_del' || child.criticType === 'critic_highlight') return read(child.content, child);
     return child.criticType === 'critic_sub' ? read(child.oldText ?? '', child) : [child];
   });
 }
@@ -5125,8 +5124,8 @@ function tableCaptionOf(runs: MdRun[], source: CaptionLabel & { lead: number }):
     const end = caption[caption.length - 1];
     if (end.type === 'softbreak' || end.type === 'hardbreak') {
       caption.pop();
-    } else if (end.type === 'text' && !end.code && /\s$/.test(end.text)) {
-      const text = end.text.trimEnd();
+    } else if (end.type === 'text' && !end.code && /[^\S\u00a0]$/.test(end.text)) {
+      const text = end.text.replace(/[^\S\u00a0]+$/, '');
       if (text) {
         caption[caption.length - 1] = { ...end, text };
         break;

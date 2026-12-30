@@ -335,6 +335,8 @@ See [@fig-x] and @fig-x.\n\n![Cap](a.png){#fig-x}
 ![A [link $a$](https://e.com/a) {++{==b==} [$c$ d](https://e.com/b)++}](a.png){#fig-a}
 | a |\n|---|\n| 1 |\n\n: Rates by year.\n\\* {#tbl-a}
 ![Rates by year.\n==](a.png){#fig-a}
+| a |\n|---|\n| 1 |\n\n: A {--*[@smith2020]*--} [link](https://e.com/a\n'Title') by [@smith2020;\n@doe2021]&nbsp; {#tbl-a}
+![A {--*[@smith2020]*--} [link](https://e.com/a\n'Title') by [@smith2020;\n@doe2021]&nbsp;](a.png){#fig-a}
 See [@fig-x; @fig-y] and [-@fig-x].\n\n![Cap](a.png){#fig-x}\n\n![Cap](a.png){#fig-y}
 ## Methods {#sec-methods}
 # Intro {#intro}
