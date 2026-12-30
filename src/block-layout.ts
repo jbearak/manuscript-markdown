@@ -119,6 +119,8 @@ export interface BlockLayout {
   /** The characters of its text written with a backslash, or as references */
   characters?: WrittenCharacters;
   /** Its emphasis in another form than most of the paper's */
+  emphases?: EmphasisForms;
+  /** The same from exports whose numbers count tracked changes too */
   emphasis?: EmphasisForms;
   /** Its code in another form than import's */
   code?: CodeForms;
@@ -266,6 +268,9 @@ export interface DocumentLayout {
    *  deleted. So a note without one is one someone added, and a mark is that
    *  of the item after it past text someone typed between (see AFTER_TEXT). */
   own?: true;
+  /** For a caption's text, which import writes by this first and then as the
+   *  paper has it (see textWriter). No file holds it. */
+  isFirst?: true;
   /** The include shortcodes Word has as comments, in turn */
   shortcodes?: string[];
   /** Equations, citations, links and images as the paper writes them, where
@@ -514,7 +519,7 @@ const isPad = (pad: unknown): pad is CellPad => Array.isArray(pad) && pad.length
 const isTail = (tail: unknown): tail is string => typeof tail === 'string' && /^[ \t]+$/.test(tail);
 
 /** Whether a block's layout, from a document, is one */
-export function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, links, commentedHighlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
+export function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, emphases, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, links, commentedHighlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
   if (![undefined, true, false].includes(loose)) return false;
   if (opensAbove !== undefined && !(typeof opensAbove === 'string' && !/[^ \t]/.test(opensAbove)) || closesBelow !== undefined && closesBelow !== true) return false;
   if (seam !== undefined && !matches(seam, SEAM) || label !== undefined && !(typeof label === 'string' && !/[^ \t]/.test(label))) return false;
@@ -528,7 +533,7 @@ export function isBlockLayout({ above, first, joins, after, table, characters, c
   if (hidden !== undefined && typeof hidden !== 'string' || language !== undefined && !(typeof language === 'string' && !/[\r\n]/.test(language))) return false;
   if (fence !== undefined && !(isFenceLine(fence.open) && isFenceLine(fence.close) && [fence.indent, ...[fence.blank].flat()].every(text => text === undefined || typeof text === 'string' && !/[^ \t>]/.test(text)))) return false;
   if (code !== undefined && !isCodeForms(code)) return false;
-  if (emphasis !== undefined && !isEmphasisForms(emphasis)) return false;
+  if ([emphasis, emphases].some(forms => forms !== undefined && !isEmphasisForms(forms))) return false;
   if (directives !== undefined && !(typeof directives === 'string' && directives.endsWith('\n') && directives.split('\n').every(line => !line.trim() || TABLE_DIRECTIVE.test(line) || INDENT_DIRECTIVE.test(line)))) return false;
   if (comments !== undefined && !(Array.isArray(comments) && comments.every(id => typeof id === 'string' && /^[^\s{}>]+$/.test(id)))) return false;
   if (characters !== undefined && !isWrittenCharacters(characters)) return false;
@@ -666,12 +671,17 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
 }
 
 /** Writes a block's text, in turn, with its characters, emphasis and code as
- *  the paper has them, and so its links, unless it `hasOwnLinks` */
-export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'links' | 'commentedHighlights' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean, hasOwnLinks = false): (markdown: string, ends?: boolean) => string {
+ *  the paper has them. A text written twice, as a caption's, has its links
+ *  told from other brackets the `first` time, and named by their text the
+ *  `last`, as the text is the paper's only then. */
+export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'emphases' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'links' | 'commentedHighlights' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean, time?: 'first' | 'last'): (markdown: string, ends?: boolean) => string {
   // A table's rule the paper has in an item's or a quote's text, on a line
   // outside it, is text there
-  const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions), links = spanWriter(layout?.links, 'link'), commentedHighlights = spanWriter(layout?.commentedHighlights, 'highlight');
-  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(commentedHighlights(links(code(hasOwnLinks ? markdown : withoutLinksByText(markdown))))))), ends)));
+  const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphases ?? layout?.emphasis, usual, !layout?.emphases), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions), links = spanWriter(layout?.links, 'link'), commentedHighlights = spanWriter(layout?.commentedHighlights, 'highlight');
+  return (markdown, ends) => {
+    const written = breaks(characters(emphasis(highlights(substitutions(commentedHighlights(links(code(time === 'last' ? markdown : withoutLinksByText(markdown))))))), ends));
+    return time === 'first' ? written : withReferencesByText(written);
+  };
 }
 
 /** `write` for a paragraph's text, which starts with what it's first given */
@@ -1186,8 +1196,8 @@ function formsOf(texts: readonly string[]): BlockLayout {
 /** How a paragraph's text is written, its emphasis too, where most of the
  *  paper's is as `usual` says */
 export function textForms(text: string, usual: UsualEmphasis | undefined): BlockLayout {
-  const emphasis = emphasisForms([text], usual);
-  return { ...formsOf([text]), ...emphasis ? { emphasis } : {} };
+  const emphases = emphasisForms([text], usual);
+  return { ...formsOf([text]), ...emphases ? { emphases } : {} };
 }
 
 /** Lines before a quote that are its own, of > alone, before its text */
@@ -1782,7 +1792,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
   if (emphasis) document.emphasis = emphasis;
   for (const [token, texts] of textsOf) {
     const forms = emphasisForms(texts, emphasis);
-    if (forms) token.layout = { ...token.layout, emphasis: forms };
+    if (forms) token.layout = { ...token.layout, emphases: forms };
   }
   leaveOpen('section');
   leaveOpen('style');

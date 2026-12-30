@@ -131,10 +131,11 @@ function groupsOf(markdown: string, again: Span[] = [], bodies: Array<[number, n
   return groups.filter(({ forms }) => forms.some(form => form !== '{>>' && form !== '{#'));
 }
 
-/** Gives each of a paragraph's or table's groups, in turn, its number */
-function numberer(): (group: Group) => number {
+/** Gives each of a paragraph's or table's groups, in turn, its number, or
+ *  with `together` the one it had when the changes counted with the rest */
+function numberer(together = false): (group: Group) => number {
   let emphasis = 0, changes = 0;
-  return ({ forms }) => forms.every(form => /^\{(?:>>|#|\+\+|--)/.test(form)) ? --changes : emphasis++;
+  return ({ forms }) => !together && forms.every(form => /^\{(?:>>|#|\+\+|--)/.test(form)) ? --changes : emphasis++;
 }
 
 // A change's credit after it, and after its opener, until all the Markdown
@@ -225,10 +226,10 @@ function emphasisAgainWriter(paper: EmphasisForms | undefined): (markdown: strin
 }
 
 /** Writes the emphasis of a paragraph's or table's text, in turn, in the
- *  paper's forms, where it reads the same */
-export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmphasis = {}): (markdown: string) => string {
+ *  paper's forms, by their numbers (see numberer), where it reads the same */
+export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmphasis = {}, together = false): (markdown: string) => string {
   const papers = new Map(paper?.flatMap(entry => entry.length === 2 ? [entry] : []));
-  const numberOf = numberer();
+  const numberOf = numberer(together);
   const writeAgain = emphasisAgainWriter(paper);
   const write = (markdown: string): string => {
     // Import writes tags where it has other emphasis beside, as in *a*<b>b</b>

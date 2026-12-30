@@ -48,7 +48,7 @@ import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
 import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textForms, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
-import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks } from './link-forms';
+import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks, withReferencesByText } from './link-forms';
 import { posix } from 'path';
 import { emphasisOpened, isEmphasisDelimiter, nestEmphasis, withEmphasisDelimiters, showsInEmphasis } from './nested-emphasis';
 import { withAffixes } from './citation-engine';
@@ -11752,7 +11752,7 @@ function captionComments(item: ContentItem): readonly string[] {
 function withTableCaption(table: string, caption: TableCaption | undefined, bodies: string[], renderOpts?: RenderOpts): string {
   const { captionLayout: layout, layouts } = renderOpts ?? {};
   const line = caption && tableCaptionLine(caption.caption, caption.label, caption.number);
-  const written = line && (layouts ? withLineEnds(textWriter(layout, layouts.emphasis, startsBlockInParagraph, caption.isWritten)(line.replaceAll('\n', SOFT_LINE_END), true), '', layout?.joins) + (layout?.after ?? '') : line);
+  const written = line && (layouts ? withLineEnds(textWriter(layout, layouts.emphasis, startsBlockInParagraph, caption.isWritten ? 'last' : undefined)(line.replaceAll('\n', SOFT_LINE_END), true), '', layout?.joins) + (layout?.after ?? '') : line);
   return table + (written ? '\n' + (layout?.above ?? '\n') + written : '') + (bodies.length > 0 ? '\n\n' + bodies.join('\n') : '');
 }
 
@@ -11975,11 +11975,21 @@ function readCaptions(
     const caption: ContentItem[] = [];
     const onLabel = new Set<string>();
     let at = 0;
-    for (const item of items) {
+    // The change that took in the space the separator ends with, whose other
+    // text can start with that space too, as where someone replaced ` Rates`
+    let spaced: RevisionInfo | undefined;
+    const space = labelText.length + separator.trimEnd().length;
+    for (let item of items) {
       if (item.type === 'text') {
         const from = at;
         at += item.text.length;
-        if (from < labelEnd && (hasFormatting(item.formatting) || item.href || item.revision)) return undefined;
+        if (from < labelEnd && (hasFormatting(item.formatting) || item.href || item.revision && from < space)) return undefined;
+        if (from < labelEnd) spaced = item.revision;
+        else if (spaced) {
+          if (item.revision && item.revision.type !== spaced.type && !item.value) item = { ...item, text: item.text.replace(/^\s/, '') };
+          if (item.revision?.type !== spaced.type) spaced = undefined;
+          if (!item.text && !item.value && item.commentIds.size === 0) continue;
+        }
         if (from < labelEnd) for (const id of item.commentIds) onLabel.add(id);
         // Or a value's with no text left, as one a coauthor deleted, or a
         // comment on no text
@@ -12163,7 +12173,7 @@ function readCaptions(
     const used = new Set([...alwaysUsed, ...Array.from(text.matchAll(/\[([^[\]]*)\]/g), ([, label]) => normalizeReference(label))].filter(label => linesOf.has(label)));
     // Its emphasis as import has it, which it takes the paper's of with the
     // rest (see withPaperForms and withTableCaption)
-    return { layout: { ...paper.layout, blocks: [], emphasis: undefined, end: used.size > 0 ? '\n\n' + [...used].map(label => linesOf.get(label)).join('\n') + '\n' : undefined },
+    return { layout: { ...paper.layout, blocks: [], emphasis: undefined, isFirst: true, end: used.size > 0 ? '\n\n' + [...used].map(label => linesOf.get(label)).join('\n') + '\n' : undefined },
       definitions: Object.fromEntries([...used].map(label => [label, definitions[label]])) };
   } };
   /** `caption` of a figure's `image`, edited in Word since, with its
@@ -12171,31 +12181,37 @@ function readCaptions(
    *  One that wasn't edited goes as the paper has it (see writtenImage). */
   const withPaperForms = (caption: string, image: ContentItem & { type: 'image' }, text: CaptionText): string => {
     if (!paper || image.diagram) return caption;
+    const own = withReferencesByText(caption);
     const [source] = partsOf<WrittenImage>(writtenOfMark(image.writtenMark, paper.layout), WRITTEN_IMAGE) ?? [];
     const end = source?.startsWith('![') ? imageLabelEnd(source) : -1;
-    if (end < 0) return caption;
-    const { emphasis } = paper.layout, write = textWriter(textForms(source!.slice(2, end), emphasis), emphasis, startsBlockInParagraph, !!text.layout);
+    if (end < 0) return own;
+    readWithDefinitions(Object.keys(text.definitions ?? {}));
+    const { emphasis } = paper.layout, write = textWriter(textForms(source!.slice(2, end), emphasis), emphasis, startsBlockInParagraph, text.layout ? 'last' : undefined);
     const joins = source!.slice(2, end).match(/[ \t]*\n[ \t]*/g) ?? undefined;
     const written = beforeCaptionEnd(withLineEnds(write(caption.replaceAll('\n', SOFT_LINE_END) + ' ' + CAPTION_END), '', joins));
-    return written !== undefined && figureImageRun(written, 'fig-x', text.definitions, undefined, true)?.figure ? written : caption;
+    readWithDefinitions([]);
+    return written !== undefined && figureImageRun(written, 'fig-x', text.definitions, undefined, true)?.figure ? written : own;
+  };
+  /** A diagram's caption as its fence's options had it, where Word shows it
+   *  alike, so its fig-cap stays as written (see withFigureOptions), with
+   *  each change, an equation's too, by who made it, as far as import's own
+   *  form of it, `own`, tells */
+  const captionInFence = (image: ContentItem & { type: 'image' }, text: CaptionText): string | undefined => {
+    const written = image.diagram && diagramFigure(image.diagram.code).caption;
+    if (written === undefined || text.commentIds?.size) return undefined;
+    const was = figureImageRun(written, 'fig-x', written.includes(']') ? definitions : undefined)?.figure?.captionRuns;
+    if (!was || !readsBack(was, text)) return undefined;
+    const own = captionMarkdown(text) ?? '', now = /\{(?:\+\+|--|~~)/.test(own) ? figureImageRun(own, 'fig-x')?.figure?.captionRuns : undefined;
+    const withCredits = (runs: MdRun[]) => captionTextShape(runs.flatMap(run => exportedCaptionPieces(run, true)));
+    return !now || !readsBack(now, text) || withCredits(now) === withCredits(was) ? written : undefined;
   };
   const figures: Array<{ candidate: Candidate; image: ContentItem & { type: 'image' }; text: CaptionText; caption: string; readAlt: string }> = [];
   for (const candidate of chosen.figure?.candidates ?? []) {
     const image = content[candidate.figure[chosen.figure!.location]!] as ContentItem & { type: 'image' };
     const texts = commentedText(candidate, image), text = texts[texts.length - 1];
-    // A diagram's caption as its fence's options had it, where Word shows
-    // it alike, so its fig-cap stays as written (see withFigureOptions)
-    const written = image.diagram && diagramFigure(image.diagram.code).caption;
-    const writtenRun = written !== undefined ? figureImageRun(written, 'fig-x') : undefined;
-    // And has each change, an equation's too, by who made it, as far as
-    // import's own form of it, `own`, tells
-    const isCredited = (was: MdRun[]) => {
-      const own = captionMarkdown(text) ?? '', now = /\{(?:\+\+|--|~~)/.test(own) ? figureImageRun(own, 'fig-x')?.figure?.captionRuns : undefined;
-      const withCredits = (runs: MdRun[]) => captionTextShape(runs.flatMap(run => exportedCaptionPieces(run, true)));
-      return !now || !readsBack(now, text) || withCredits(now) === withCredits(was);
-    };
-    if (written !== undefined && !text.commentIds?.size && writtenRun?.figure && readsBack(writtenRun.figure.captionRuns, text) && isCredited(writtenRun.figure.captionRuns)) {
-      figures.push({ candidate, image, text, caption: written, readAlt: '' });
+    const inFence = captionInFence(image, text);
+    if (inFence !== undefined) {
+      figures.push({ candidate, image, text, caption: inFence, readAlt: '' });
       continue;
     }
     const read = firstOf(texts, text => {
@@ -12336,7 +12352,7 @@ function readCaptions(
     if (!text) return;
     for (const run of text.items) if ('href' in run && run.href) run.href = inSection(folder, run.href, true);
     if (item.type === 'image' && item.figure) {
-      const caption = captionMarkdown(text);
+      const caption = captionInFence(item, text) ?? captionMarkdown(text);
       if (caption !== undefined) item.figure.caption = withPaperForms(caption, item, text);
     }
     if (item.type === 'table' && item.caption) item.caption.caption = captionLine(text);
@@ -21951,7 +21967,7 @@ function buildMarkdownOnce(
   /** What writes the text of the paragraph being written, laid out as `own` */
   const writerOf = (own: BlockLayout | undefined) => {
     const isNested = quoteLinePrefix || currentPara?.listMeta || currentPara?.listContinuation;
-    const write = textWriter(isNested || !own ? own : { ...own, joins: undefined }, layouts?.emphasis, quoteLinePrefix ? startsBlockOnLine : currentPara?.listMeta ? startsBlockOutsideQuote : startsBlockInParagraph);
+    const write = textWriter(isNested || !own ? own : { ...own, joins: undefined }, layouts?.emphasis, quoteLinePrefix ? startsBlockOnLine : currentPara?.listMeta ? startsBlockOutsideQuote : startsBlockInParagraph, layouts?.isFirst && 'first');
     return !layouts || currentPara?.headingLevel || /^[ \t>]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?#{1,6}[ \t]*$/.test(lastLine(output)) || currentPara?.listMeta?.taskChecked !== undefined ? write : paragraphWriter(write);
   };
   // Whether the paragraph is in a quote or list (see InlineRangeOpts)

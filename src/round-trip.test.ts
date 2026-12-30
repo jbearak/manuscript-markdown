@@ -6,6 +6,7 @@ import { join } from 'path';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import type { EmbedResolver } from './embed-preprocess';
+import { emphasisWriter } from './emphasis-forms';
 import { fastestRunAsync, GROWTH_LIMIT, growthOverSixteenfoldAsync } from './test-timing';
 import { blockPairs } from '../test/block-pairs';
 import { randomPaper } from '../test/random-paper';
@@ -202,6 +203,9 @@ describe('an edit in Word changes only what was edited', () => {
     const paper = 'Alpha __beta__ and <i>gamma</i>, **{++delta++}**, _x_ *y* **z**.\n';
     const change = '<w:ins w:id="901" w:author="Bo" w:date="2024-05-06T07:08:00Z"><w:r><w:t xml:space="preserve">New </w:t></w:r></w:ins>';
     expect(await back(await edited(await toWord(paper), xml => xml.replace(/<w:r>(?=<w:t[^>]*>Alpha )/, run => change + run)))).toBe('{++New ++}' + paper);
+    // An export before changes counted apart, whose numbers have them too
+    expect(emphasisWriter([[1, ['_']]], {}, true)('{++by++} *age* and *sex*')).toBe('{++by++} _age_ and *sex*');
+    expect(emphasisWriter([[0, ['_']]])('{++by++} *age* and *sex*')).toBe('{++by++} _age_ and *sex*');
   });
 
   it('a note and a comment added before the others, which Word numbers again', async () => {

@@ -60,6 +60,17 @@ describe('a change tracked in Word in a caption', () => {
     expect((await convertDocx(docx)).markdown).toBe(markdown);
   });
 
+  test.each([
+    ['a word', deleted(' Rates') + added(' Counts') + run(' by age.'), '{~~Rates~>Counts~~} by age.'],
+    ['a word, typed with no space', deleted(' Rates') + added('Counts') + run(' by age.'), '{~~Rates~>Counts~~} by age.'],
+    ['all of its text', deleted(' Rates by age.') + added(' Counts'), '{~~Rates by age.~>Counts~~}'],
+    ['none', added(' Mean') + run(' Rates by age.'), '{++Mean++} Rates by age.'],
+    ['the space alone', deleted(' ') + added(' ') + run('Rates by age.'), 'Rates by age.'],
+  ])('one that takes in the space after the colon, and %s, is in the caption', async (_name, text, now) => {
+    const { markdown } = await edited(xml => { const caption = captionWith(xml, 'Rates by age.'); return xml.replace(caption, () => caption.replace(/<w:r><w:t[^>]*>: (?:<\/w:t><\/w:r><w:r><w:t[^>]*>)?Rates by age\.<\/w:t><\/w:r>/, () => run(':') + text)); });
+    expect(markdown).toBe(PAPER.replace('Rates by age.', now));
+  });
+
   test('keeps how the paper writes the rest of the caption', async () => {
     const paper = '![Rates _by_ __region__ &mdash; and\nyear `` a `` [x][ref]](a.png){#fig-a}\n\n[ref]: https://e.com/a\n';
     const { markdown } = await edited(replaced('Rates ', deleted('Rates') + added('Counts') + run(' ')), paper);
@@ -77,8 +88,8 @@ describe('a change tracked in Word in a caption', () => {
     const equation = diagram.replace(' by {++age group++}{@Ann}', ' $x{++y++}{@Ann}$');
     expect((await edited(xml => xml.replace('w:author="Ann"', 'w:author="Bo"'), equation)).markdown).toBe(equation.replace('@Ann', '@Bo'));
     // And how the paper writes the rest, where nobody changed it
-    for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++}==} [@smith2020;@doe2021]', '{~~a~>b~~} ~~$2$~~$3$']) {
-      const paper = diagram.replace('Rates by {++age group++}{@Ann}', caption);
+    for (const caption of ['A [l](https://e.com/a "T") {++n++}{@Ann}', 'A `` c `` {++n++}', 'A {==h {++n++}==} [@smith2020;@doe2021]', '{~~a~>b~~} ~~$2$~~$3$', '[l][r] {++n++}']) {
+      const paper = diagram.replace('Rates by {++age group++}{@Ann}', caption) + (caption.includes('[r]') ? '\n[r]: https://e.com/a\n' : '');
       expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
     }
   });
@@ -116,7 +127,7 @@ test('a paragraph added after a picture whose caption is above it is that paragr
 });
 
 test('a caption in a section keeps a link from the section\'s folder as it was', async () => {
-  const section = '![S [l $x$ m](data.csv "T") one\nwrapped, [r] and _two_](a.png){#fig-s}\n\n| a |\n|---|\n| b |\n\n: S [l](data.csv) _one_\nwrapped {#tbl-s}\n\n[r]: other.csv\n';
+  const section = '![S [l $x$ m](data.csv "T") one\nwrapped, [r] and _two_](a.png){#fig-s}\n\n| a |\n|---|\n| b |\n\n: S [l](data.csv) _one_\nwrapped {#tbl-s}\n\n' + '`'.repeat(3) + 'mermaid\n%%| label: fig-d\n%%| fig-cap: \'D [l](data.csv "T") _one_\'\nflowchart LR\n  a --> b\n' + '`'.repeat(3) + '\n\n[r]: other.csv\n';
   mkdirSync(join(dir, 'parts'));
   writeFileSync(join(dir, 'parts', 'one.md'), section);
   writeFileSync(join(dir, 'parts', 'a.png'), readFileSync(join(dir, 'a.png')));
@@ -181,8 +192,8 @@ describe('a caption with CriticMarkup', () => {
 });
 
 test('a link or a line end in a caption leaves every caption as it was', async () => {
-  for (const caption of ['By [link](https://e.com/a)', 'By\nyear', 'See https://e.com/b.', '*A **b** c*', 'By [link](https://e.com/a\n"Title") a', 'By [@smith2020;\n@doe2021]', '[l](https://e.com/a "T") a[^n]', '&nbsp;By&nbsp;']) {
-    const paper = '![' + caption + '](a.png){#fig-a}\n\n![B](b.png){#fig-b}\n\n| a |\n|---|\n| b |\n\n: ' + caption + ' {#tbl-a}\n\nSee @fig-b and @tbl-a.\n';
+  for (const caption of ['By [link](https://e.com/a)', 'By\nyear', 'See https://e.com/b.', '*A **b** c*', 'By [link](https://e.com/a\n"Title") a', 'By [@smith2020;\n@doe2021]', '[l](https://e.com/a "T") a[^n]', '&nbsp;By&nbsp;', 'By [_odd_ x] _y_']) {
+    const paper = '![' + caption + '](a.png){#fig-a}\n\n![B](b.png){#fig-b}\n\n| a |\n|---|\n| b |\n\n: ' + caption + ' {#tbl-a}\n\nSee @fig-b and @tbl-a.\n\n[_odd_ x]: https://e.com/o\n';
     expect((await convertDocx((await toWord(paper)).docx)).markdown).toBe(paper);
   }
 });
