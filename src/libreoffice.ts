@@ -68,7 +68,8 @@ function restoreRunStyles(nodes: XmlNode[], code: CodeLook | undefined): void {
   // The run that starts with the space gets one before it with that alone
   const split = () => {
     if (!merged) return;
-    const parts = asXmlNodes(merged['w:r']), name = parts.some(child => child['w:delText'] !== undefined) ? 'w:delText' : 'w:t', [text] = childOf(parts, name);
+    const parts = asXmlNodes(merged['w:r']), name = parts.some(child => child['w:delText'] !== undefined) ? 'w:delText' : 'w:t';
+    const text = parts.flatMap(child => asXmlNodes(child[name])).find(text => String(text['#text'] ?? '') !== '')!;
     text['#text'] = String(text['#text']).slice(1);
     const space: XmlNode = { 'w:r': [...structuredClone(parts.filter(child => child['w:rPr'] !== undefined)), { [name]: [{ '#text': ' ' }] }] };
     restoreRunStyle(space, code, true);
@@ -204,8 +205,8 @@ function linkEnd(nodes: XmlNode[], from: number, style: string): number {
 // Styles that say nothing of a link in one's text: a note's, and code's and a
 // line end's, which a link's takes the place of
 const isPlain = (run: XmlNode): boolean => ['', 'codechar', 'manuscriptlineend', 'footnotereference', 'endnotereference'].includes(styleOf(run).toLowerCase());
-/** Whether `run` holds text, with any tabs and line ends, and nothing else */
-const isWriting = (run: XmlNode): boolean => { const held = asXmlNodes(run['w:r']).filter(child => child['w:rPr'] === undefined); return held.length > 0 && held.every(child => ['w:t', 'w:delText', 'w:tab', 'w:br'].some(name => child[name] !== undefined)); };
+/** Whether `run` holds text, with any tabs, line ends and hyphens, and nothing else */
+const isWriting = (run: XmlNode): boolean => { const held = asXmlNodes(run['w:r']).filter(child => child['w:rPr'] === undefined); return held.length > 0 && held.every(child => ['w:t', 'w:delText', 'w:tab', 'w:br', 'w:noBreakHyphen', 'w:softHyphen'].some(name => child[name] !== undefined)); };
 /** Whether `held`, what a link holds, isn't in one: LibreOffice has a style on
  *  all of a link's text, but where someone deletes that, it still writes the
  *  link, around the text after it, or what they typed, with any equation, note
@@ -390,19 +391,20 @@ function withoutRepeatedComments(nodes: XmlNode[], before: XmlNode[], comments: 
  *    can be (see undoLibreOffice) */
 function withoutRepeats(nodes: XmlNode[], after: XmlNode[]): void {
   // Each node with those it's among, what's in links and changes too
-  const flat = (held: XmlNode[]): { node: XmlNode; among: XmlNode[] }[] => held.flatMap(node => {
+  const flat = (held: XmlNode[], isInLink = false): { node: XmlNode; among: XmlNode[]; isInLink: boolean }[] => held.flatMap(node => {
     const within = node['w:hyperlink'] ?? node['w:ins'] ?? node['w:del'];
-    return within !== undefined ? flat(asXmlNodes(within)) : node['w:pPr'] !== undefined ? [] : [{ node, among: held }];
+    return within !== undefined ? flat(asXmlNodes(within), isInLink || node['w:hyperlink'] !== undefined) : node['w:pPr'] !== undefined ? [] : [{ node, among: held, isInLink }];
   });
   const all = flat(nodes), isEquation = (node: XmlNode) => node['m:oMath'] !== undefined || node['m:oMathPara'] !== undefined;
   const starts: number[] = [];
   const count = all.length;
   let instruction = '';
-  all.forEach(({ node }, k) => {
+  all.forEach(({ node, isInLink }, k) => {
     const type = characterOf(node);
     if (type === 'begin') instruction = '';
     if (type !== 'separate') instruction += instructionIn(node);
-    else if (/^\s*HYPERLINK\s/.test(instruction)) starts.push(k + 1);
+    // Or in the link before it, which LibreOffice can join it to
+    if (type === 'separate' ? /^\s*HYPERLINK\s/.test(instruction) : isInLink && isEquation(node)) starts.push(type === 'separate' ? k + 1 : k);
   });
   if (starts.length === 0) return;
   pushAll(all, flat(after));
@@ -412,15 +414,18 @@ function withoutRepeats(nodes: XmlNode[], after: XmlNode[]): void {
   // The first run of text from each on
   const nextText = Array<number>(all.length + 1).fill(all.length);
   for (let k = all.length - 1; k >= 0; k--) nextText[k] = holdsText(all[k]) ? k : nextText[k + 1];
+  // The copies taken out so far, which are still in `all`
+  const gone = new Set<XmlNode>();
   for (let first of starts) {
     while (first < count && (holdsNothing(all[first].node) || isCommentEdge(all[first].node) && !holdsText(all[first]))) first++;
     if (first >= count) continue;
     const start = all[first].node;
+    if (gone.has(start)) continue;
     if (isEquation(start)) {
       // One that ends its paragraph is in an m:oMathPara
       const inner = (node: XmlNode) => JSON.stringify((asXmlNodes(node['m:oMathPara']).find(child => child['m:oMath'] !== undefined) ?? node)['m:oMath']);
       const same = inner(start), isSame = (node: XmlNode) => isEquation(node) && inner(node) === same, copies: { node: XmlNode; among: XmlNode[] }[] = [];
-      const isBeside = (k: number) => holdsNothing(all[k].node) || isCommentEdge(all[k].node) && !holdsText(all[k]), isMark = (node: XmlNode) => attributeOf(node, 'name').startsWith('_MdWritten');
+      const isBeside = (k: number) => gone.has(all[k].node) || holdsNothing(all[k].node) || isCommentEdge(all[k].node) && !holdsText(all[k]), isMark = (node: XmlNode) => attributeOf(node, 'name').startsWith('_MdWritten');
       // Up to the last, after what's next. The paper's own has a mark right
       // before it, but not one someone pasted, or in a file of an earlier
       // version. After the link, past no run in its style, or at the start of
@@ -429,6 +434,7 @@ function withoutRepeats(nodes: XmlNode[], after: XmlNode[]): void {
       let passed = 0, isMarked = false, isAfter = false, isInCode = false, isInNext = false, code = '';
       for (let k = first + 1; k < all.length; k++) {
         const { node, among } = all[k], type = characterOf(node);
+        if (gone.has(node)) continue;
         if (type) isInCode = type === 'begin';
         code = type === 'begin' ? '' : code + instructionIn(node);
         if (type === 'separate' && passed === 0 && !/^\s*HYPERLINK\s/.test(code)) break;
@@ -444,7 +450,10 @@ function withoutRepeats(nodes: XmlNode[], after: XmlNode[]): void {
         else if (isEmptyRun(node) && passed === 0 && !isInNext) isAfter = !styleOf(node) || among !== all[first].among;
         else isAfter &&= holdsNothing(node);
       }
-      if (copies.length > 1) for (const { node, among } of copies) if (among.includes(node)) among.splice(among.indexOf(node), 1);
+      if (copies.length > 1) for (const { node, among } of copies) {
+        among.splice(among.indexOf(node), 1);
+        gone.add(node);
+      }
       continue;
     }
     const run = all[nextText[first + 1]]?.node;

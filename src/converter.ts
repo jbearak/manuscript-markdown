@@ -5905,7 +5905,17 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
       }
     }
   }
+  // The bookmark a cross-reference goes to, which is around the note's number,
+  // is before any mark in its text, which someone can move to another note,
+  // and any before its reference, as someone can put one between the two
+  if (layout) for (const [name, note] of await extractFootnoteCrossRefMapping(zip) ?? []) {
+    const now = byBookmark.get(name);
+    if (now === undefined) continue;
+    byId.set(note.slice(note.indexOf(':') + 1), now);
+    unmarked.delete(now);
+  }
   for (const [id, notes] of marked) {
+    if (byId.has(id)) continue;
     // The original of those has the fewest suffixes, but a copy that's the
     // first note has one fewer for each time the file was opened since. Where
     // that leaves two, it's the one after the paper's own mark, or else not
@@ -5914,12 +5924,6 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
     const likely = notes.filter(({ isFirst, suffixes }) => isFirst || suffixes === fewest), [stretch, at] = own.get(id) ?? [[], 0];
     const after = likely.length === 1 ? [] : likely.filter(({ note }) => stretch.includes(note, at));
     byId.set(id, (after.length > 0 ? after.reduce((best, next) => next.suffixes <= best.suffixes ? next : best) : likely[likely.length - 1]).note);
-  }
-  // One with none has the bookmark a cross-reference goes to, before any mark
-  // that's before it, as someone can put another note between the two
-  if (layout) for (const [name, note] of await extractFootnoteCrossRefMapping(zip) ?? []) {
-    const id = note.slice(note.indexOf(':') + 1), now = byBookmark.get(name);
-    if (!byId.has(id) && now !== undefined && unmarked.delete(now)) byId.set(id, now);
   }
   for (const stretch of stretches) {
     let before: string[] = [];

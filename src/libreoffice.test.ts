@@ -61,6 +61,7 @@ describe('a paper LibreOffice saved', () => {
     ['Pi [$a+b$](g.md#p)[$a+b$](g.md#q)$a+b$ or [$a+b$](g.md#p) is $a+b$ end.', (xml: string) => xml.replace(/>Pi .*?<\/w:p>/s, paragraph => paragraph.replace(/<w:bookmarkStart [^>]*"_MdWritten[^>]*>/g, ''))],
     // A line end in the text after a deleted link
     ['Iota follows,  on its\\\nown.', (xml: string) => xml.replace(' on its own.</w:t>', ' on its</w:t><w:br/><w:t>own.</w:t>')],
+    ['Iota follows,  on its‑own.', (xml: string) => xml.replace(' on its own.</w:t>', ' on its</w:t><w:noBreakHyphen/><w:t>own.</w:t>')],
   ])('comes back with an edit of its text in Word too: %s', async (paragraph, edit) => {
     const zip = await JSZip.loadAsync(read('touching-edited.docx')), xml = await zip.file('word/document.xml')!.async('string'), edited = edit(xml), comments = await zip.file('word/comments.xml')!.async('string');
     expect(edited).not.toBe(xml);
@@ -337,6 +338,16 @@ describe('a note and what refers to it again', () => {
     expect(await saved([both], xml => xml.replace(/<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s, ''))).toBe('A[^a] b c[^a] d[^a] end.\n\n[^a]: Note a. Note b.\n');
   });
 
+  // In Word, whose bookmark around a note's number says which one a cross-reference goes to
+  test('go to their note where someone moved its text into another and wrote more there', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('A[^a] B[^b] C[^b].\n\n[^a]: One.\n\n[^b]: Two.\n')).docx), xml = await zip.file('word/footnotes.xml')!.async('string');
+    const [moved] = /<w:bookmarkStart [^>]*"_MdNote2"[^>]*>.*?(?=<\/w:p>)/s.exec(xml)!;
+    for (const text of [' New.', '']) {
+      zip.file('word/footnotes.xml', xml.replace(moved, text && '<w:r><w:t xml:space="preserve">' + text + '</w:t></w:r>').replace(/(?<=One\.<\/w:t><\/w:r>)/, moved));
+      expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('A[^a] B[^b] C[^b].\n\n[^a]: One. Two.\n\n[^b]:' + text + '\n');
+    }
+  });
+
   test('are left as they were, not another note\'s, where it was deleted', async () => {
     const deleted = PAPER.replace('b[^b]', 'b').replace('\n[^b]: Note b.\n', '');
     expect(await saved([A], xml => xml.replace(/<w:r>(?:(?!<\/w:r>).)*<w:footnoteReference w:id="3"\/><\/w:r>/s, ''))).toBe(deleted);
@@ -550,6 +561,13 @@ test('a link LibreOffice cut short is whole where someone split its paragraph af
   expect(await throughLibreOffice(paper, cut)).toBe(paper);
   expect(await throughLibreOffice(paper, xml => cut(xml).replace(/<w:bookmarkEnd w:id="\d+"\/>(?=<w:r>(?:(?!<\/w:r>).)* end)/s, '</w:p><w:p>$&'))).toBe('A [l *i* k](g.md#p)\n\n&#32;end.\n');
   expect(await throughLibreOffice('A [l *i*](g.md#p)[m](h.md) *n* o.\n', xml => xml.replace(/<w:hyperlink.*?<\/w:hyperlink>/s, ''))).toBe('A [m](h.md) *n* o.\n');
+});
+
+test('a line end\'s space can be after an empty text element', async () => {
+  const zip = await JSZip.loadAsync(read('saved-again.docx')), xml = await zip.file('word/document.xml')!.async('string'), edited = xml.replace('<w:t xml:space="preserve"> the next line</w:t>', match => '<w:t/><w:tab/>' + match);
+  expect(edited).not.toBe(xml);
+  zip.file('word/document.xml', edited);
+  expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toContain('the next line');
 });
 
 test('a link of thousands of lines takes time by their number', () => {
