@@ -562,19 +562,15 @@ describe('a tracked display equation in its paragraph', () => {
     expect(await roundTrip(back)).toBe(back);
   });
 
-  // A highlight on one with a comment right after it, a point comment, as
-  // before, without the highlight, as {==...==}{>>...<<} would put the
-  // comment over the equation; and with a comment over it, in IDs, which
-  // the highlight doesn't go in, as before
+  // A highlight on one with a comment right after it, a point comment, in
+  // IDs, as {==...==}{>>...<<} would put the comment over the equation; and
+  // with a comment over it, in whose IDs the highlight goes
   const point = /<w:r><w:rPr><w:b\/>(?:(?!<\/w:r>).)*XX<\/w:t><\/w:r>(?=<w:commentRangeStart)/;
   it.each([
-    ['a point comment after a highlight on one', 'a **XX**{>>c<<} b.\n', point, highlighted, 'a\n' + x + '{>>c<<} b.\n',
-      [': a [highlighted equation]{cc} b.'], [': a [equation]{cc} b.']],
-    ['a point comment after a highlight on one alone in its paragraph', '**XX**{>>c<<}\n', point, highlighted, x + '{>>c<<}\n',
-      [': [highlighted equation]{cc}'], [': [equation]{cc}']],
-    ['a comment over a highlight on one', 'a {==XX==}{>>c<<} b.\n', commented, highlighted, 'a\n{#1}' + x + '{/1}&#32;b.\n{#1>>c<<}\n',
-      [': a {c[highlighted equation]c} b.'], [': a {c[equation]c} b.']],
-  ])('from Word, %s comes back as before', async (_name, md, target, runs, expected, before, paras) => {
+    ['a point comment after a highlight on one', 'a **XX**{>>c<<} b.\n', point, highlighted, 'a\n{==' + x + '==}{#1}{/1} b.\n{#1>>c<<}\n', [': a [highlighted equation]{cc} b.']],
+    ['a point comment after a highlight on one alone in its paragraph', '**XX**{>>c<<}\n', point, highlighted, '{==' + x + '==}{#1}{/1}\n{#1>>c<<}\n', [': [highlighted equation]{cc}']],
+    ['a comment over a highlight on one', 'a {==XX==}{>>c<<} b.\n', commented, highlighted, 'a\n{#1}{==' + x + '==}{/1}&#32;b.\n{#1>>c<<}\n', [': a {c[highlighted equation]c} b.']],
+  ])('from Word, %s keeps both', async (_name, md, target, runs, expected, paras) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     expect(xml).toMatch(target);
@@ -583,13 +579,12 @@ describe('a tracked display equation in its paragraph', () => {
     const back = stripFrontmatter((await convertDocx(docx)).markdown);
     expect(back).toBe(expected);
     await keeps(back, paras);
-    expect(paras).not.toEqual(before);
   });
 
   it('a point comment after a highlight on one in a note stays after it', async () => {
     const md = 'Text.[^1]\n\n[^1]: a ==' + fence + 'x' + fence + '=={>>c<<} b.\n';
     const back = await roundTrip(md);
-    expect(back).toBe('Text.[^1]\n\n[^1]:\n\n    a\n    ' + fence + '\n    x\n    ' + fence + '{>>c<<} b.\n');
+    expect(back).toBe('Text.[^1]\n\n[^1]:\n\n    a\n    {==' + fence + '\n    x\n    ' + fence + '==}{#1}{/1} b.\n    {#1>>c<<}\n');
     expect(await roundTrip(back)).toBe(back);
     const notes = await (await JSZip.loadAsync((await convertMdToDocx(back)).docx)).file('word/footnotes.xml')!.async('string');
     expect(notes).toMatch(/<w:commentRangeStart w:id="(\d+)"\/><w:commentRangeEnd w:id="\1"\/>/);

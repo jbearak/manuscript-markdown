@@ -2038,8 +2038,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const tracked = run.mathParts &&
         pushedMathChanges(generateTrackedMathXml(run.mathParts, (tag, content, part) =>
           '<' + tag + revisionAttributes(state, part?.metadata ?? run, options) + '>' + content + '</' + tag + '>', state.warnings, !!run.display), attrs => copyRevisionId(state, attrs));
-      const mark = tracked && trackedEquationMark(mathMarkdown(run).slice(1, -1), tracked, !!run.display);
-      const math = tracked ? (mark ? writtenMark(mark, state) : '') + tracked : equationXml(run, state, state.warnings);
+      const math = tracked ? writtenMark(trackedEquationMark(mathMarkdown(run).slice(1, -1), run.bareLatex ? '' : run.display ? '$'.repeat(2) : '$', tracked, !!run.display, !!run.mathParts?.some(part => part.metadata)), state) + tracked : equationXml(run, state, state.warnings);
       // Not inline math with a tracked change in it, or in one, whose
       // highlight import doesn't read (see mathHighlight in converter.ts)
       xml += (run.display || (!run.mathParts && !state.noteRevision)) && run.highlight ? mathWithHighlight(math, highlightRPr(run)) : math;

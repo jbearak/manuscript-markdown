@@ -1,5 +1,5 @@
 import { formatLocalIsoMinute } from './local-time';
-import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, revisionHeadersOn, sameCredit, setRevisionTimezone, withoutRevisionHeaders, withRevisionHeaders, paperDate, writeDatesAs, writeRevisionHeaders } from './revision-metadata';
+import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeader, revisionHeaderAt, revisionHeadersOn, sameCredit, setRevisionTimezone, withoutRevisionHeaders, withRevisionHeaders, paperDate, writeDatesAs, writeRevisionHeaders } from './revision-metadata';
 
 export { formatLocalIsoMinute };
 
@@ -3330,9 +3330,14 @@ async function asExportWrote(zip: JSZip, path: string, nodes: XmlNode[]): Promis
   const equations = new Map<string, XmlNode>();
   const exported: ExportedEquation = mark => {
     const written = writtenOfMark(mark, layout);
-    if (written === undefined || written.startsWith(AS_WRITTEN)) return undefined;
-    const { latex, display } = equationOfMark(written);
-    const equation = equations.get(written) ?? asXmlNodes(xmlParser(parserOptions).parse(generateMathXml(latex, display)))[0];
+    if (written === undefined) return undefined;
+    const known = equations.get(written), tracked = trackedForm(written);
+    // LibreOffice tracks no changes in one
+    if (known || written.startsWith(AS_WRITTEN) && (!tracked || isLibreOffice(app))) return known;
+    const { latex, display } = equationOfMark(tracked ? tracked[0] : written);
+    // With no changes in it, but all of it in one, which says it has some
+    const [equation] = asXmlNodes(xmlParser(parserOptions).parse(generateMathXml(tracked ? latex.replace(/\{(?:\+\+|--|~~|==)|(?:\+\+|--|~~|==)\}|~>/g, '') : latex, display)));
+    if (tracked) for (const math of [equation, ...asXmlNodes(equation['m:oMathPara'])]) if (math['m:oMath'] !== undefined) math['m:oMath'] = [{ 'w:ins': asXmlNodes(math['m:oMath']) }];
     equations.set(written, equation);
     return equation;
   };
@@ -12881,8 +12886,9 @@ function revisionOfAll([first, ...rest]: ReadonlyArray<RevisionInfo | undefined>
 const MATH_FENCE = '$'.repeat(2);
 
 /** What a display equation of a paragraph ends its line with: a closing
- *  fence, or the end of a LaTeX environment with none */
-const ENDS_EQUATION = /(?:\${2}|\\end\{[^{}]*\})$/;
+ *  fence, or the end of a LaTeX environment with none, maybe in a highlight
+ *  or a tracked change, and the comments that end there */
+const ENDS_EQUATION = /(?:\${2}|\\end\{[^{}]*\})(?:(?:(?:==\{[^{}]*\})?==|\+\+|--)\})?(?:\{\/[^{}]*\})*$/;
 /** Equations' LaTeX, as one's: a command ends before a letter, a script or a
  *  prime is on nothing, as it was, and a number before a space is no price.
  *  Some can be between the characters checkedFields finds them by. */
@@ -12920,12 +12926,16 @@ const startsEnvironment = (line: string): boolean => /^[ \t>]*(?:(?:[-+*]|\d{1,9
 
 const displayMathMarkdown = (latex: string): string => latex.startsWith(AS_WRITTEN) ? displayMathBlock(latex) : MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE;
 
-/** The LaTeX import reads in an equation's OMML, `xml`, as export writes it */
-function latexOfMathXml(xml: string, display: boolean): string {
+/** The LaTeX import reads in an equation's OMML, `xml`, as export writes it,
+ *  and the kind of tracked change all of it is in, if any, as import reads
+ *  one that holds a structure (see normalizeTrackedMath) */
+function equationOfMathXml(xml: string, display: boolean): { latex: string; change?: RevisionInfo['type'] } {
   const [root] = normalizeTrackedMath(asXmlNodes(xmlParser(parserOptions).parse(xml)));
-  const math = display ? asXmlNodes(root['m:oMathPara']).find(child => child['m:oMath'] !== undefined)! : root;
+  const change = root['w:ins'] ? 'addition' : root['w:del'] ? 'deletion' : undefined;
+  const own = change ? asXmlNodes(root['w:ins'] ?? root['w:del'])[0] : root;
+  const math = display ? asXmlNodes(own['m:oMathPara']).find(child => child['m:oMath'] !== undefined)! : own;
   const children = asXmlNodes(math['m:oMath']);
-  return display ? ommlToLatex(children, true) : apartFromCurrency(ommlToLatex(children), children);
+  return { latex: display ? ommlToLatex(children, true) : apartFromCurrency(ommlToLatex(children), children), change };
 }
 
 /** What an equation is marked with, as the paper writes it: a display one
@@ -12953,12 +12963,25 @@ function keepUnderlinedLines(content: ContentItem[], layouts: DocumentLayout): v
   }
 }
 
-/** What an equation with tracked changes in it is marked with, where the
- *  paper has it as `written` and import would write it otherwise: the two,
- *  without the changes' credits, or undefined where they're the same */
-export function trackedEquationMark(written: string, xml: string, display: boolean): string | undefined {
-  const latex = withoutRevisionHeaders(() => latexOfMathXml(xml, display)).replace(REVISION_MARKS_RE, '');
-  return latex === written || written.includes('{@') ? undefined : AS_WRITTEN + JSON.stringify([written, latex]);
+/** What an equation with tracked changes in it is marked with: what the paper
+ *  has in its `fence`, `source`, what import would write there otherwise,
+ *  without the changes' credits, or '' where it's the same or the paper
+ *  credits a change in it (`isCredited`), as import does, the fence, as $, $$
+ *  or nothing, and the change that import would write around it */
+export function trackedEquationMark(source: string, fence: string, xml: string, display: boolean, isCredited: boolean): string {
+  const { latex: imported, change } = withoutRevisionHeaders(() => equationOfMathXml(xml, display)), latex = imported.replace(REVISION_MARKS_RE, '');
+  const isSame = isCredited || fence !== '' && source === (display ? `\n${latex}\n` : latex);
+  return AS_WRITTEN + JSON.stringify([source, isSame ? '' : latex, fence, ...change && !isSame ? [change] : []]);
+}
+type TrackedForm = [written: string, imported: string, change?: string];
+/** What such a mark says, with how the paper writes the equation as
+ *  equationMark has it. One with no fence in it, as export wrote before,
+ *  doesn't say whether the paper displays it, so that's `isDisplayed`, or
+ *  not known. */
+function trackedForm(mark: string, isDisplayed?: boolean): TrackedForm | undefined {
+  const [source, imported, fence, change] = (mark.startsWith(AS_WRITTEN) ? partsOf<[string, string, string?, string?]>(mark.slice(1), 'ss?ss') : undefined) ?? [];
+  const display = fence === undefined ? isDisplayed : fence !== '$';
+  return source === undefined || imported === undefined || display === undefined ? undefined : [equationMark(source, display, fence === ''), imported, change];
 }
 
 /** Gives each item in `content` that has a mark of how the paper writes it
@@ -12978,8 +13001,8 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), WRITTEN_IMAGE);
     }
     if (item.type !== 'math' && item.type !== 'citation' && item.type !== 'text') continue;
-    const written = writtenOfMark(item.writtenMark, layouts);
-    if (written === undefined || written.startsWith(AS_WRITTEN) && item.type !== 'math') continue;
+    const mark = writtenOfMark(item.writtenMark, layouts), tracked = trackedForm(mark ?? '', item.type === 'math' && item.display), written = tracked ? tracked[0] : mark;
+    if (written === undefined || written.startsWith(AS_WRITTEN) || tracked && item.type !== 'math') continue;
     if (item.type !== 'math') {
       const parts = partsOf<[string, string, string?]>(written, 'ss?s');
       if (!parts) continue;
@@ -12999,19 +13022,27 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       }
       continue;
     }
-    if (written.startsWith(AS_WRITTEN)) {
-      const [source, imported] = partsOf<[string, string]>(written.slice(1), 'ss') ?? [];
-      if (item.latex.replace(REVISION_MARKS_RE, '') === imported) item.latex = item.display ? AS_WRITTEN + MATH_FENCE + source! + MATH_FENCE : source!;
-      continue;
-    }
     const { latex: source, display: isDisplayed } = equationOfMark(written);
     // An export before the mark said which an environment is doesn't
     const display = written.startsWith('\\begin{') ? item.display : isDisplayed;
+    // Nor can Markdown have one alone in a link, as someone made of it
+    if (written.startsWith('\\begin{') && !item.display && item.href) continue;
     // Nothing to restore, as import writes it so
     if (display !== item.display || (display ? displayMathBlock(item.latex) === written : item.latex === source)) continue;
-    let latex = read.get(written);
-    if (latex === undefined) read.set(written, latex = latexOfMathXml(generateMathXml(source, display), display));
-    if (latex === item.latex && item.latex) item.latex = display ? AS_WRITTEN + written : source;
+    let latex = tracked ? tracked[1] : read.get(written);
+    if (latex === undefined && !tracked) read.set(written, latex = equationOfMathXml(generateMathXml(source, display), display).latex);
+    // With the marks of changes no one is credited with, which the paper's are
+    const change = tracked?.[2], own = tracked ? item.latex.replaceAll(markedRevisionHeader(undefined, true), '') : item.latex;
+    if (latex === own && own && (!change || item.revision?.type === change && !revisionHeader(item.revision))) {
+      item.latex = display ? AS_WRITTEN + written : source;
+      // Which the paper has in it
+      if (change) delete item.revision;
+    }
+    // One someone edited stays on one line where the paper has it so
+    else if (display && written.startsWith(MATH_FENCE) && !written.includes('\n')) {
+      const line = equationOnLine(item.latex);
+      if (line) item.latex = AS_WRITTEN + line;
+    }
   }
   if (apart.size > 0) for (const item of content.splice(0)) pushAll(content, apart.get(item) ?? [item]);
 }
@@ -13064,7 +13095,11 @@ function headingEquationMarkdown(item: ContentItem): string | undefined {
   const latex = item.latex;
   // As the paper has it, on the line
   if (latex.startsWith(AS_WRITTEN + MATH_FENCE) && !latex.includes('\n')) return latex.slice(1);
-  if (latex.startsWith(AS_WRITTEN)) return headingEquationMarkdown({ ...item, latex: latexInFences(latex).replace(/\s*\n\s*/g, ' ') });
+  return equationOnLine(latex.startsWith(AS_WRITTEN) ? latexInFences(latex).replace(/\s*\n\s*/g, ' ') : latex);
+}
+/** Display math of `latex` on one line, where that holds it (see
+ *  headingEquationMarkdown) */
+function equationOnLine(latex: string): string | undefined {
   if (!latex || latex !== latex.trim() || /[\r\n$]/.test(latex) || /(?:^|[^\\])(?:\\\\)*%/.test(latex)) return undefined;
   const markdown = MATH_FENCE + latex + MATH_FENCE;
   const match = findDollarMathAt(markdown, 0, DOCX_DOLLAR_MATH_OPTIONS);
@@ -13116,18 +13151,23 @@ function goesOnFromEquation(next: ContentItem | undefined): boolean {
     || next.type === 'footnote_ref' || next.type === 'image' || (next.type === 'math' && !next.display));
 }
 
-/** Display math of `latex`, in a span of `rev` where it has one (see
- *  wrapWithRevision), its lines as written there (see displayMathBlock) */
-function revisedDisplayMathBlock(latex: string, rev?: RevisionInfo, highlight?: string): string {
-  const block = displayMathBlock(latex, true);
-  // A highlight, in a span whose lines export reads as one, as a revision's,
-  // and a color but the default after it, as {==...=={red}==}; but not with
-  // a revision, or around a span of the equation's own or a ==} that would
-  // end it, or of a color around an == that would end its ==...==
-  if (highlight && !rev && !block.includes('==}') && (highlight === 'yellow' || !block.includes('==')) && criticPayloadRanges(block).length === 0) {
-    return '{==' + (highlight === 'yellow' ? block : '==' + block + '=={' + highlight + '}') + '==}';
+/** Display math's `markdown` in a span of its revision, where it has one (see
+ *  wrapWithRevision), or in its highlight, in a span whose lines export
+ *  reads as one, as a revision's, and a color but the default after it, as
+ *  {==...=={red}==}; but not with a revision, or around a span of the
+ *  equation's own or a ==} that would end it, or of a color around an ==
+ *  that would end its ==...== */
+function revisedMath(markdown: string, { revision, highlight }: { revision?: RevisionInfo; highlight?: string }): string {
+  if (highlight && !revision && !markdown.includes('==}') && (highlight === 'yellow' || !markdown.includes('==')) && criticPayloadRanges(markdown).length === 0) {
+    return '{==' + (highlight === 'yellow' ? markdown : '==' + markdown + '=={' + highlight + '}') + '==}';
   }
-  const revised = wrapWithRevision(block, rev);
+  return wrapWithRevision(markdown, revision);
+}
+
+/** Display math of `latex` as revisedMath has it, its lines as written in
+ *  its span, if any (see displayMathBlock) */
+function revisedDisplayMathBlock(latex: string, revision?: RevisionInfo, highlight?: string): string {
+  const block = displayMathBlock(latex, true), revised = revisedMath(block, { revision, highlight });
   return revised !== block ? revised : displayMathBlock(latex);
 }
 
@@ -14694,6 +14734,10 @@ export function globallyOverlappingComments(items: ContentItem[]): Set<string> {
  *  after it, which export reads as a comment and its reply. Not in a code
  *  block, which holds no ID markers.
  *
+ *  Right after a display equation's highlight, export would read
+ *  {==...==}{>>c<<} as a comment on the equation. And one on a display
+ *  equation in a table's cell has no other form.
+ *
  *  Nor where export reads ID markers as text, where they stay inline as
  *  before: in the cells of a table that can't hold a range, by its index
  *  from `firstIndex` among those buildMarkdown renders (`takesNoRanges`,
@@ -14742,12 +14786,14 @@ function pointsTakingIdSyntax(items: ContentItem[], takesNoRanges: (table: Table
         if (!(item.type === 'text' && item.commentIds.size === 0 && /^[ \t]*$/.test(item.text))) atStart = false;
       }
       if (item.type === 'text' && item.text === '' && !item.revision && item.commentIds.size === 0) continue;
-      const ranged = before && 'commentIds' in before && before.type !== 'html_comment' && !(before.type === 'math' && before.display)
+      const equation = before?.type === 'math' && before.display ? before : undefined;
+      const ranged = before && 'commentIds' in before && before.type !== 'html_comment' && !equation
         && !(before.type === 'text' && before.text === '') && holdsCommentMarkers(before, inCodeBlock, inTable) ? before.commentIds : undefined;
       if (!noRanges && !block && item.type === 'text' && isCommentPoint(item)
-        && (ranged?.size && ![...item.commentIds].some(id => ranged.has(id)) || !inCodeBlock && [...item.commentIds].some(repliesFollow))) {
+        && (ranged?.size && ![...item.commentIds].some(id => ranged.has(id)) || !inCodeBlock && [...item.commentIds].some(repliesFollow) || equation?.highlight)) {
         pushAll(points, item.commentIds);
       }
+      if (!noRanges && !block && inTable && item.type === 'math' && item.display) pushAll(points, item.commentIds);
       before = item;
     }
   };
@@ -15644,7 +15690,7 @@ function renderInlineRange(
       // formatting. If so, the caller (text rendering below) already handled it
       // as part of a formatting group. If not, emit standalone.
       const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || displayMathMarkdown(item.latex) : inlineMathMarkdown(item.latex);
-      if (item.display) out += wrapWithRevision(mathText, item.revision);
+      if (item.display) out += revisedMath(mathText, item);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
         if (!item.revision) mathEnd = out.length;
@@ -16175,7 +16221,7 @@ function renderInlineRangeWithIds(
       }
 
       const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || displayMathMarkdown(item.latex) : inlineMathMarkdown(item.latex);
-      if (item.display) out += wrapWithRevision(mathText, item.revision);
+      if (item.display) out += revisedMath(mathText, item);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
         if (!item.revision) mathEnd = out.length;
@@ -21471,21 +21517,17 @@ function buildMarkdownOnce(
   /** A display equation's block with the ID markers of the comments over
    *  it, which open before its fences, unless open from the text before,
    *  and close after them, unless the range goes on; and the bodies of
-   *  those that close. The item after it in its paragraph is `next`. */
-  function displayMathWithComments(item: ContentItem & { type: 'math' }, next: ContentItem | undefined): { block: string; bodies: string[] } {
+   *  those that close. */
+  function displayMathWithComments(item: ContentItem & { type: 'math' }): { block: string; bodies: string[] } {
     const over = [...(item.commentIds ?? [])];
     const open = renderOpts.openIdComments;
     // Those open from the text before in the order they opened, which those
     // that end together end in (see enterComments in renderInlineRangeWithIds)
     const ids = [...open].filter(id => over.includes(id)).concat(over.filter(id => !open.has(id)).sort(byNumber));
-    // A highlight where no comment is over it or starts right after it, as
-    // a point comment does, as export reads {==...==}{>>...<<} as a comment
-    // alone. In a paragraph's text too, where export keeps the span of the
-    // equation alone in the paragraph (see splitCriticDisplayMathParagraphs).
-    // Right after it is in its paragraph, from the closing fence; not an
-    // equation's, on a line of its own, nor a block's after it
-    const commentAfter = !!item.inParagraph && !!next && goesOnFromEquation(next) && 'commentIds' in next && !!next.commentIds?.size;
-    const block = revisedDisplayMathBlock(item.latex, item.revision, ids.length === 0 && !commentAfter ? item.highlight : undefined);
+    // Its highlight in the markers, as {#1}{==...==}{/1}. In a paragraph's
+    // text too, where export keeps the span of the equation alone in the
+    // paragraph (see splitCriticDisplayMathParagraphs)
+    const block = revisedDisplayMathBlock(item.latex, item.revision, item.highlight);
     const remap = (id: string) => commentIdRemap.get(id) ?? id;
     let before = '';
     let after = '';
@@ -23171,7 +23213,7 @@ function buildMarkdownOnce(
       const textFollows = goesOnFromEquation(mergedContent[i + 1]);
       // An equation right after it in its paragraph goes on in it too
       const equationNext = equationFollows(item, mergedContent[i + 1]);
-      const commented = displayMathWithComments(item, mergedContent[i + 1]);
+      const commented = displayMathWithComments(item);
       const bodiesLater = textFollows || paperKnown && equationNext;
       if (bodiesLater) pushAll(pendingEquationBodies, commented.bodies);
       else spliceAll(commented.bodies, 0, 0, pendingEquationBodies.splice(0));
@@ -24045,7 +24087,7 @@ function buildMarkdownOnce(
             pushInline(inlinePart(part, !!item.inParagraph));
             pushAll(paragraphBodies, part.deferredComments);
           }
-          const commented = displayMathWithComments(item, bodyMerged[bi + 1]);
+          const commented = displayMathWithComments(item);
           if (item.inParagraph && paragraphPart !== undefined) {
             // In place of the space export wrote for the line's end, or after
             // the line end of a line break that ends the text

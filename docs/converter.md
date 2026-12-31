@@ -249,7 +249,7 @@ The LaTeX-to-OMML translator (`src/latex-to-omml.ts`) uses a recursive-descent p
 
 ### Round-Trip Behavior
 
-An equation that nobody changed in Word [comes back as you wrote it](#what-a-round-trip-changes). For one that was changed or written in Word, the converter aims for **semantic fidelity**: import keeps the equation's meaning and appearance, but its LaTeX may differ from what you would write by hand:
+An equation that nobody changed in Word [comes back as you wrote it](#what-a-round-trip-changes). One that someone edits there stays displayed, or in the line, and on one line or over several, as you had it. For one that was changed or written in Word, the converter aims for **semantic fidelity**: import keeps the equation's meaning and appearance, but its LaTeX may differ from what you would write by hand:
 
 - **Multi-letter variables**: OMML renders each letter as a separate italic run. On import, consecutive single-letter runs produce individual variables (e.g., `abc` stays as three separate italic letters `a`, `b`, `c`). Multi-letter runs with upright styling import as `\mathrm{...}`.
 - **Fraction variants**: `\dfrac`, `\tfrac`, and `\cfrac` all produce the same OMML fraction element. On re-import, they all become `\frac`.

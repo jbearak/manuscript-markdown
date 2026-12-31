@@ -92,7 +92,7 @@ function readHeld(text: string): HeldComment[] {
  *  paragraph had, given those of the comments Word doesn't have. */
 export function heldComments(stored: string, inWord: Iterable<string>, marked: string, taken: Iterable<string>, matched: (isHeld: (paraId: string) => boolean) => ReadonlyMap<string, string>): { entries: CommentEntry[]; ids: Map<string, string> } {
   // Whose names LibreOffice puts words around, before them in some languages
-  const left = new Set(Array.from(marked.matchAll(/ w:name="[^"]*_Md(?:Late)?Comment[SE](\d+)_/g), ([, id]) => Number(id)));
+  const left = new Set(Array.from(marked.matchAll(/\bname="[^"]*_Md(?:Late)?Comment[SE](\d+)_/g), ([, id]) => Number(id)));
   const held = readHeld(stored), parents = new Set(held.filter(([id]) => left.has(id)).map(([, paraId]) => paraId));
   // Those with a mark, and the replies to them that never had one
   const all = held.filter(([id, , , , , parentParaId]) => left.has(id) || parents.has(parentParaId)), used = new Set(inWord);
@@ -212,6 +212,8 @@ export function putBackReferences(nodes: XmlNode[], reference: 'w:footnoteRefere
   let isNext = false, runs: XmlNode[] = [], from: XmlNode[] | undefined, list: XmlNode[] | undefined, start = '', pieces: string[] = [];
   for (const { node, siblings, paragraph } of nodesIn(nodes)) {
     if (attribute(node, 'name').startsWith('_MdNoteRef_')) [isNext, runs, from, list, start, pieces] = [true, [], paragraph, undefined, '', []];
+    // One with an equation someone put in it is text
+    if (runs.length > 0 && node['m:oMath'] !== undefined) isNext = false;
     if (!isNext || node['w:r'] === undefined) continue;
     const typed = textOf(node);
     if (typed === '') continue;

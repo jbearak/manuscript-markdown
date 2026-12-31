@@ -120,8 +120,9 @@ export function wordAddresses(links: Iterable<readonly [address: string, written
 
 /** `node` in as many as Word joined: a tracked change with the mark in it
  *  between two that the paper writes apart, and an equation with that of the
- *  next one in it. The marks at an equation's start go before it. `isMark`
- *  is whether a bookmark is export's. */
+ *  next one in it. The marks at an equation's start go before it, and those
+ *  of a comment that starts or ends in it around it. `isMark` is whether a
+ *  bookmark is export's. */
 function apart(node: XmlNode, isMark: (node: XmlNode) => boolean): XmlNode[] {
   if (isMath(node)) return equationsApart(node, isMark);
   if (!isChange(node)) return [node];
@@ -169,20 +170,43 @@ function equationsApart(node: XmlNode, isMark: (node: XmlNode) => boolean): XmlN
     const inner = asXmlNodes(last?.['m:r']), change = inner.find(isChange), broken = change ? asXmlNodes(change[kindOf(change)]) : inner;
     const isBreak = held.length > 1 && broken.some(child => child['w:br'] !== undefined) && !broken.some(child => child['m:t'] !== undefined);
     if (isBreak) held.pop();
-    if (!held.some(isMark)) out.push(isPara ? { ...node, 'm:oMathPara': [...others, equation] } : equation);
-    else {
-      let piece: XmlNode[] = [];
-      const take = () => { if (piece.length > 0) out.push({ ...equation, 'm:oMath': piece }); piece = []; };
-      for (const child of held) {
-        // A comment that starts or ends between the two is in it as well
-        const isComment = child['w:commentRangeStart'] !== undefined || child['w:commentRangeEnd'] !== undefined, reference = childOf(asXmlNodes(child['m:r']), 'w:commentReference');
-        if (isMark(child) || isComment || reference) take();
-        if (isMark(child) || isComment) out.push(child);
-        else if (reference) out.push({ 'w:r': [reference] });
-        else piece.push(child);
+    // Where a comment starts or ends, which Word has in it between two, or
+    // where someone typed right before the start or after the end
+    const commentOf = (child: XmlNode): XmlNode | undefined => {
+      const reference = childOf(asXmlNodes(child['m:r']), 'w:commentReference');
+      return reference ? { 'w:r': [reference] } : child['w:commentRangeStart'] !== undefined || child['w:commentRangeEnd'] !== undefined ? child : undefined;
+    };
+    // Those in a part of it, as an exponent, taken out of that
+    const commentsIn = (part: XmlNode): XmlNode[] => {
+      if (part['m:r'] !== undefined) return [];
+      const nodes = asXmlNodes(part[kindOf(part)]), found = nodes.flatMap((child): XmlNode[] => {
+        const comment = commentOf(child);
+        return comment ? [comment] : commentsIn(child);
+      });
+      if (nodes.some(commentOf)) spliceAll(nodes, 0, nodes.length, nodes.filter(child => !commentOf(child)));
+      return found;
+    };
+    let piece: XmlNode[] = [], between: XmlNode[] = [], after: XmlNode[] = [], isApart = false;
+    const take = () => {
+      if (piece.length > 0) out.push(isPara && !isApart ? { ...node, 'm:oMathPara': [...others, { ...equation, 'm:oMath': piece }] } : { ...equation, 'm:oMath': piece });
+      pushAll(out, after);
+      [piece, after] = [[], []];
+    };
+    for (const child of held) {
+      const beside = isMark(child) ? child : commentOf(child);
+      if (beside) { between.push(beside); continue; }
+      if (piece.length === 0 || between.some(one => attributeOf(one, 'w:name').startsWith('_MdWritten'))) {
+        isApart ||= piece.length > 0;
+        take();
+        pushAll(out, between);
+        between = [];
       }
-      take();
+      piece.push(child);
+      // Around all of it, as Markdown has no comment on a part of one
+      for (const one of [...between.splice(0), ...commentsIn(child)]) (one['w:commentRangeStart'] !== undefined ? out : after).push(one);
     }
+    take();
+    pushAll(out, between);
     if (isBreak) {
       const run: XmlNode = { 'w:r': [{ 'w:br': [] }] };
       out.push(change ? { [kindOf(change)]: [run], ':@': change[':@'] } : run);
@@ -208,7 +232,7 @@ function withFieldsAsLinks(nodes: XmlNode[], isPlace: (name: string) => boolean)
     }
     // One whose ends hold more, as text typed right after it, stays a field
     const isAlone = end !== -1 && separate !== -1 && [k, separate, end].every(at => asXmlNodes(nodes[at]['w:r']).every(child => ['w:rPr', 'w:fldChar', 'w:instrText'].some(name => child[name] !== undefined)));
-    const code = !isAlone ? '' : nodes.slice(k + 1, separate).flatMap(node => asXmlNodes(node['w:r'])).flatMap(child => asXmlNodes(child['w:instrText'])).map(text => String(text['#text'] ?? '')).join('');
+    const code = !isAlone ? '' : nodes.slice(k, separate + 1).flatMap(node => asXmlNodes(node['w:r'])).flatMap(child => asXmlNodes(child['w:instrText'])).map(text => String(text['#text'] ?? '')).join('');
     const link = hyperlinkField(code);
     if (!link) {
       out.push(nodes[k]);
@@ -279,7 +303,11 @@ function marksIn(nodes: XmlNode[]): Set<string> {
   return ids;
 }
 
-const isReference = (node: XmlNode): boolean => asXmlNodes(node['w:r']).some(child => child['w:commentReference'] !== undefined);
+/** Whether a run is a comment's reference, with no text beside it */
+const isReference = (node: XmlNode): boolean => {
+  const held = asXmlNodes(node['w:r']).filter(child => child['w:rPr'] === undefined && child['w:lastRenderedPageBreak'] === undefined);
+  return held.length > 0 && held.every(child => child['w:commentReference'] !== undefined);
+};
 /** Comments on nothing, one after another, each apart, where Word has the
  *  first in the second: in the order they end */
 function withPointsApart(siblings: XmlNode[]): XmlNode[] {
@@ -399,22 +427,77 @@ function withHighlight(equation: XmlNode, highlight: XmlNode | undefined): XmlNo
   return own;
 }
 
+const isBoldStyle = (node: XmlNode): boolean => node['m:sty'] !== undefined && /^bi?$/.test(attributeOf(node, 'm:val'));
+const holdsBold = (nodes: XmlNode[]): boolean => nodes.some(node => isBoldStyle(node) || holdsBold(asXmlNodes(node[kindOf(node)])));
+/** Takes the bold off an equation's `nodes`, which leaves its letters italic
+ *  where they were, as they are with no style */
+function takeBoldOff(nodes: XmlNode[]): void {
+  for (const node of nodes) if (!isBoldStyle(node)) takeBoldOff(asXmlNodes(node[kindOf(node)]));
+  if (nodes.some(isBoldStyle)) spliceAll(nodes, 0, nodes.length, nodes.flatMap(node => !isBoldStyle(node) ? [node] : attributeOf(node, 'm:val') === 'b' ? [{ ...node, ':@': { '@_m:val': 'p' } }] : []));
+}
+
+/** The equations in `nodes`, a part's, in a link, wherever it starts, as one
+ *  can go on over paragraphs */
+function linkedIn(nodes: XmlNode[]): Set<XmlNode> {
+  const linked = new Set<XmlNode>();
+  // Whether each field that's open is past its code
+  const fields: boolean[] = [];
+  let links = 0;
+  const walk = (siblings: XmlNode[]) => {
+    for (const node of siblings) {
+      if (isMath(node)) {
+        if (links > 0) linked.add(node);
+        continue;
+      }
+      const isLink = node['w:hyperlink'] !== undefined || node['w:fldSimple'] !== undefined;
+      for (const child of asXmlNodes(node['w:r'])) {
+        const part = attributeOf(child, 'w:fldCharType');
+        if (part === 'begin') fields.push(false);
+        else if (part === 'separate' && fields.at(-1) === false) {
+          fields[fields.length - 1] = true;
+          links++;
+        } else if (part === 'end' && fields.pop()) links--;
+      }
+      if (node['w:r']) continue;
+      if (isLink) links++;
+      for (const held of Object.values(node)) if (Array.isArray(held)) walk(held as XmlNode[]);
+      if (isLink) links--;
+    }
+  };
+  walk(nodes);
+  return linked;
+}
+
 /** Puts each equation of a paragraph that has a mark of how the paper writes
  *  it back as export wrote it, where no one edited it, with the tracked
- *  change it's in around it, which Word puts in it */
-function restoreEquations(paragraph: XmlNode[], exported: ExportedEquation, isBold: boolean): void {
-  let mark: string | undefined;
+ *  change it's in around it, which Word puts in it. One someone edited that's
+ *  right after its mark is displayed, or not, as the paper has it, as Word
+ *  displays one alone in its paragraph and none beside text. And it isn't
+ *  bold where that's its paragraph's style alone, nor where someone made it so
+ *  there, which looks the same. One in the line that someone made a link, or
+ *  highlighted part of, stays there, as Markdown has neither on one that's
+ *  displayed. */
+function restoreEquations(paragraph: XmlNode[], exported: ExportedEquation, isBold: boolean, linked: ReadonlySet<XmlNode>): void {
+  let mark: string | undefined, isNext = false;
   const walk = (siblings: XmlNode[]) => {
     for (const [k, node] of siblings.entries()) {
       const name = attributeOf(node, 'w:name');
       if (node['w:bookmarkStart'] !== undefined) {
-        if (name.startsWith('_MdWritten')) mark = name;
+        if (name.startsWith('_MdWritten')) [mark, isNext] = [name, true];
       } else if (isMath(node)) {
         const own = mark === undefined ? undefined : exported(mark), highlight = own && highlightOf(node);
         mark = undefined;
-        if (!own || highlight === null) continue;
+        if (!own) continue;
         const equationIn = (equation: XmlNode): XmlNode[] => equation['m:oMath'] !== undefined ? [equation] : asXmlNodes(equation['m:oMathPara']).filter(child => child['m:oMath'] !== undefined);
-        if (shapeOf(equationIn(node), isBold) !== shapeOf(equationIn(own), isBold)) continue;
+        const isInLine = node['m:oMath'] !== undefined && own['m:oMath'] === undefined && (highlight === null || linked.has(node));
+        if (isInLine || highlight === null || holdsChange([own]) || shapeOf(equationIn(node), isBold) !== shapeOf(equationIn(own), isBold)) {
+          if (isBold && !holdsBold([own])) takeBoldOff([node]);
+          // With nothing else in what displays it, as another, tracked, is
+          const [equation, ...more] = asXmlNodes(node['m:oMathPara']).filter(child => !kindOf(child).endsWith('Pr') && !isBookmark(child));
+          if (isNext && !isInLine && own['m:oMath'] === undefined && node['m:oMath'] !== undefined) siblings[k] = { 'm:oMathPara': [node] };
+          else if (isNext && own['m:oMath'] !== undefined && equation?.['m:oMath'] !== undefined && more.length === 0) siblings[k] = equation;
+          continue;
+        }
         const change = changeOf(node);
         if (!change && holdsChange([node])) continue;
         const restored = withHighlight(own, highlight);
@@ -422,6 +505,7 @@ function restoreEquations(paragraph: XmlNode[], exported: ExportedEquation, isBo
       } else if (node['w:ins'] ?? node['w:del'] ?? node['w:hyperlink'] ?? node['w:fldSimple']) walk(asXmlNodes(node[kindOf(node)]));
       // Not text, which someone can have typed right before the equation
       else if (asXmlNodes(node['w:r']).some(child => ['w:fldChar', 'w:footnoteReference', 'w:endnoteReference', 'w:drawing'].some(name => child[name] !== undefined))) mark = undefined;
+      else if (node['w:r'] !== undefined) isNext = false;
     }
   };
   walk(paragraph);
@@ -476,13 +560,13 @@ export function undoWord(nodes: XmlNode[], bookmarks: Set<string>, styles: Reado
       for (const value of Object.values(node)) if (Array.isArray(value)) pending.push(value as XmlNode[]);
     }
   }
-  const isPlace = (name: string) => bookmarks.has(name);
+  const isPlace = (name: string) => bookmarks.has(name), linked = linkedIn(nodes);
   for (const paragraph of paragraphs) {
     if (paragraph.some(node => fieldPart(node) === 'begin')) spliceAll(paragraph, 0, paragraph.length, withFieldsAsLinks(paragraph, isPlace));
     const style = childOf(asXmlNodes(childOf(paragraph, 'w:pPr')?.['w:pPr']), 'w:pStyle');
     const toggles = styles.get(attributeOf(style, 'w:val'));
     if (toggles) restoreEmphasis(paragraph, toggles);
-    restoreEquations(paragraph, exported, !!toggles?.b);
+    restoreEquations(paragraph, exported, !!toggles?.b, linked);
   }
   for (const link of links) {
     const anchor = attributeOf(link, 'w:anchor');

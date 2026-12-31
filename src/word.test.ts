@@ -321,15 +321,163 @@ describe('what someone did in Word isn\'t undone', () => {
   const inField = (inside: string, after = '') => '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "u" </w:instrText></w:r>' + inside + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>$1<w:r><w:fldChar w:fldCharType="end"/>' + after + '</w:r>';
   test.each([
     ['a deletion of part of an equation', '$\\frac{a}{b}  c$ d\n', /<m:t>c<\/m:t>/, '<w:del ' + CHANGE + '>$&</w:del>', '$\\frac{a}{b}  {--c--}$ d\n'],
-    ['an insertion around a displayed equation', BLOCK + 'x+y' + BLOCK + '\n', /<m:oMath>.*?<\/m:oMath>/s, '<w:ins ' + CHANGE + '>$&</w:ins>', BLOCK + '\n{++x+y++}\n' + BLOCK + '\n'],
+    ['an insertion around a displayed equation', BLOCK + 'x+y' + BLOCK + '\n', /<m:oMath>.*?<\/m:oMath>/s, '<w:ins ' + CHANGE + '>$&</w:ins>', BLOCK + '{++x+y++}' + BLOCK + '\n'],
     ['a bookmark in a displayed equation', BLOCK + 'x+y' + BLOCK + '\n', /<\/m:r>/, '$&<w:bookmarkStart w:id="99" w:name="_GoBack"/><w:bookmarkEnd w:id="99"/>', BLOCK + 'x+y' + BLOCK + '\n'],
     ['text pasted with properties for complex scripts', 'Pasted.\n', /<w:r>(?=<w:t[^>]*>Pasted)/, '<w:r><w:rPr><w:bCs/><w:iCs w:val="0"/></w:rPr>', 'Pasted.\n'],
     ['such text pasted into a heading, which isn\'t bold there', '# Pasted *it*\n', /<w:r>(?=<w:t[^>]*>Pasted)/, '<w:r><w:rPr><w:bCs w:val="0"/></w:rPr>', '# Pasted *it*\n'],
     ['a comment that starts in a link\'s field', 'A [b](u) {==c==}{>>d<<}\n', /<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>(.*?)(<w:commentRangeStart[^>]*>)/s, inField('$3') + '$2', 'A {==[b](u) c==}{>>d<<}\n'],
     ...['\\l "methods" "https://e.org/p" \\h', '\\l "methods" \\h "https://e.org/p"', '\\o "tip" "https://e.org/p" \\l "methods"', '\\t _blank \\l methods \\o "a \\"tip\\""'].map((code): [string, string, RegExp, string, string] => ['what someone typed in a link\'s field code, ' + code, '[b *c*](#methods)\n', /<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>/s, inField('').replace('"u"', code), `[b *c*](${code.includes('https') ? 'https://e.org/p' : ''}#methods)\n`]),
+    ['a link\'s field code in pieces, one in the run that ends it', 'A [b](u) c\n', /<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>/s, inField('').replace('"u" ', '"https://e.org/p"').replace('<w:r><w:fldChar w:fldCharType="separate"', '<w:r><w:instrText xml:space="preserve"> \\l "q"</w:instrText><w:fldChar w:fldCharType="separate"'), 'A [b](https://e.org/p#q) c\n'],
     ['text typed in the run that ends a link\'s field', 'A [b](u) c\n', /<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>/s, inField('', '<w:t>, typed</w:t>'), 'A [b](u), typed c\n'],
   ])('%s', async (_name, paper, from, to, expected) => {
     expect(await afterEdit((await convertMdToDocx(paper)).docx, xml => xml.replace(from, to))).toBe(expected);
+  });
+
+  // Word displays an equation alone in its paragraph, and none beside text, and
+  // makes one in a heading bold
+  const inline = (xml: string) => xml.replace(/<m:oMathPara>(.*?)<\/m:oMathPara>/gs, '$1'), displayed = (xml: string) => xml.replace(/<m:oMath>.*?<\/m:oMath>/gs, '<m:oMathPara>$&</m:oMathPara>'), bold = (xml: string) => xml.replaceAll('<m:r>', '<m:r><m:rPr><m:sty m:val="bi"/></m:rPr>');
+  test.each([
+    ['displayed between two lines', 'The rate is\n' + BLOCK + '\nx\n' + BLOCK + '\nwhere it rose.\n', inline],
+    ['alone in a cell', '| $x$ | b |\n|---|---|\n| c | $y$ |\n', displayed], ['in a heading', '# A $x$ and $y$\n', bold],
+  ])('an equation someone edits, %s', async (_name, paper, rewritten) => {
+    const { docx } = await convertMdToDocx(paper), edit = (xml: string) => xml.replace(/(<m:t[^>]*>)x</, '$1x+z<');
+    expect(await afterEdit(docx, rewritten)).toBe(paper);
+    const came = await afterEdit(docx, xml => edit(rewritten(xml)));
+    expect(came).toBe(await afterEdit(docx, edit));
+    expect(came).toBe(paper.replace('x\n', 'x+z\n').replace('$x$', '$x+z$'));
+  });
+
+  test('a link someone tracked adding to an equation displayed between two lines', async () => {
+    const { docx } = await convertMdToDocx('The rate is\n' + BLOCK + '\nx+1\n' + BLOCK + '\nwhere it rose.\n'), added = (runs: string) => `<w:ins ${CHANGE}>${runs}</w:ins>`;
+    const [start, end] = inField('').replace('"u"', '"https://e.org"').split('$1');
+    for (const [edit, equation] of [[(xml: string) => xml, 'x+1'], [(xml: string) => xml.replace(/(<m:t[^>]*>)1</, '$12<'), 'x+2']] as const) {
+      const came = await afterEdit(docx, xml => edit(inline(xml)).replace(/(<w:bookmarkStart [^>]*_MdWritten[^>]*><w:bookmarkEnd [^>]*>)(<m:oMath>)(.*?)<\/m:oMath>/s, (_all, mark: string, open: string, held: string) => added(start) + open + mark + held + '</m:oMath>' + added(end)));
+      expect(came).toContain(`[$${equation}$](https://e.org)`);
+    }
+  });
+
+  const lit = (xml: string) => inline(xml).replace(/<m:r>(?=<m:t)/g, '<m:r><w:rPr><w:highlight w:val="yellow"/></w:rPr>'), changed = (xml: string) => xml.replace(/(<m:t[^>]*>)1</, '$12<');
+  test.each([
+    ['on a line', 'The @ rose.\n'], ['between two lines', 'The\n@\nrose.\n'], ['in a cell', '| a @ b | c |\n|---|---|\n| d | e |\n'], ['in an item', '- The @ rose.\n'],
+    ['with a comment on it', 'The {#1}@{/1}{#1>>c<<} rose.\n'], ['with one over it', '{#1}The @ rose.{/1}{#1>>c<<}\n'], ['with one from the paragraph before', '{#1}One.\n\nThe @ rose.{/1}\n{#1>>c<<}\n'],
+    ['with one right after it', 'The @{==rose==}{>>c<<}.\n'], ['with one on nothing there', 'The @{#1}{/1}{#1>>c<<} rose.\n'], ['with one on a citation there', 'The @{==[@k] z==}{>>c<<}.\n'],
+    ['with one on it in a cell', '| {#1}@{/1}{#1>>c<<} | c |\n|---|---|\n| d | e |\n'], ['with one over it in a note', 'A[^1].\n\n[^1]: {#1}The @ rose.{/1}{#1>>c<<}\n'], ['with one right after it in a note', 'A[^1].\n\n[^1]: The @{#1}{/1}{#1>>c<<} rose.\n'],
+  ])('a highlight on, and an edit of, a displayed equation %s', async (place, paper) => {
+    const equation = place === 'between two lines' ? BLOCK + '\nx+1\n' + BLOCK : BLOCK + 'x+1' + BLOCK, has = (own: string) => paper.replace('@ ', () => own + ' ').replace(/@(?=[\n{])/, () => own);
+    const { docx } = await convertMdToDocx(has(equation)), part = paper.includes('[^1]') ? 'word/footnotes.xml' : 'word/document.xml';
+    expect(await afterEdit(docx, inline, part)).toBe(has(equation));
+    expect(await afterEdit(docx, xml => changed(inline(xml)), part)).toBe(has(equation.replace('1', '2')));
+    expect(await afterEdit(docx, lit, part)).toBe(has('{==' + equation + '==}'));
+    expect(await afterEdit(docx, xml => changed(lit(xml)), part)).toBe(has('{==' + equation.replace('1', '2') + '==}'));
+  });
+
+  // Which Word writes in each of its runs
+  test.each([
+    ['displayed on a line', `The ${BLOCK}{++x++}${BLOCK} rose.\n`, inline], ['displayed between two lines', `The\n${BLOCK}\nx{++y++}\n${BLOCK}\nrose.\n`, inline], ['a structure', `The ${BLOCK}{++x^{2}++}${BLOCK} rose.\n`, inline],
+    ['alone in a cell', '| $x{--y--}$ | b |\n|---|---|\n| c | $x$ |\n', displayed], ['in a heading', '# A $x{++y++}$ b\n', bold],
+    ...['{++@++}+x', '{--@--}x', '{++@++}', '{==@==}'].map((math): [string, string, Edit] => ['that starts with a matrix, ' + math, 'The $' + math.replace('@', '\\begin{pmatrix}a \\\\ b\\end{pmatrix}') + '$ is.\n', inline]),
+  ])('an equation with tracked changes, %s', async (_name, paper, rewritten) => {
+    const inRuns = (xml: string) => xml.replace(/<(w:ins|w:del)( [^>]*)>((?:<m:r>(?:(?!<\/m:r>).)*<\/m:r>)+)<\/\1>/gs, (_all, tag: string, credit: string, runs: string) => runs.replace(/<m:r>(.*?)<\/m:r>/gs, `<m:r><${tag}${credit}>$1</${tag}></m:r>`));
+    // Some of which have nothing to rewrite
+    expect(await afterEdit((await convertMdToDocx(paper)).docx, xml => rewritten(inRuns(xml)) + '\n')).toBe(paper);
+  });
+
+  test('who made a tracked change in an equation', async () => {
+    const paper = (equation: string, credit: string) => `---\ntimezone: -05:00\n---\n\nSee ${equation.replace('@', () => credit)} below.\n`, credit = '{@Ann (2026-01-05 10:00)}';
+    for (const equation of ['${++x^2++}@$', '$\\frac ab{++y++}@$', `${BLOCK}a{--b--}@${BLOCK}`, `${BLOCK}{++x^2++}@${BLOCK}`]) {
+      expect(await afterEdit((await convertMdToDocx(paper(equation, credit))).docx, xml => xml.replace('below', 'above'))).toContain(credit);
+    }
+    // As where Ann rejects Bo's, and then makes the same one
+    for (const equation of ['$x{++y++}+\\frac ab$', '${--x^2--}$', `${BLOCK}{--x^2--}${BLOCK}`]) {
+      const { docx } = await convertMdToDocx(paper(equation, '').replace('See', '{++See++}{@Bo (2026-01-04 10:00)}'));
+      expect(await afterEdit(docx, xml => xml.replaceAll('w:author="Unknown"', 'w:author="Ann" w:date="2026-01-05T15:00:00Z"'))).toContain(credit);
+      expect(await afterEdit(docx, xml => xml.replace('below', 'above'))).toBe(paper(equation, '').replace('See', '{++See++}{@Bo (2026-01-04 10:00)}').replace('below', 'above'));
+    }
+  });
+
+  // Whose mark doesn't say whether the paper displays it
+  test('an equation with tracked changes that an older export wrote', async () => {
+    const older = { 'docProps/custom.xml': (xml: string) => xml.replaceAll(/,\\"\${1,2}\\"(?=\])/g, '') }, edited = { ...older, 'word/document.xml': (xml: string) => xml.replace('>y<', '>z<') };
+    for (const [start, end] of [[`One.\n\n${BLOCK}\n`, `\n${BLOCK}\n`], ['One $', '$ two.\n']]) {
+      const { docx } = await convertMdToDocx(start + '\\frac ab{++y++}' + end);
+      expect(await afterEdit(docx, older)).toBe(start + '\\frac ab{++y++}' + end);
+      expect(await afterEdit(docx, edited)).toBe(start + '\\frac{a}{b}{++z++}' + end);
+    }
+    const matrix = 'See $\\begin{pmatrix}a \\\\ b\\end{pmatrix}{++x++}$ below.\n';
+    expect(await afterEdit((await convertMdToDocx(matrix)).docx, { ...older, 'word/document.xml': xml => xml.replace('below', 'above') })).toBe(matrix.replace('below', 'above'));
+  });
+
+  // Which Word puts in the equation then
+  test.each([
+    ['the last character', '7', (xml: string, start: string, end: string) => xml.replace(end, '').replace(/<m:r>(?=<m:t[^>]*>1<)/, () => end + '<m:r>').replace('>1<', '>7<')],
+    ['the first character', 'z', (xml: string, start: string) => xml.replace(start, '').replace(/>x<\/m:t><\/m:r>/, () => '>z</m:t></m:r>' + start)],
+  ])('a comment on an equation where someone retypes %s', async (_name, typed, edit) => {
+    for (const paper of [`The {#1}${BLOCK}x+1${BLOCK}{/1}{#1>>c<<} rose.\n`, `The {#1}${BLOCK}x+1${BLOCK}{/1} rose.\n{#1>>c<<}\n`, 'The {==$x+1$==}{>>c<<} rose.\n', 'The {==$a^{x+1}$==}{>>c<<} rose.\n', '| {==$x+1$==}{>>c<<} | b |\n|---|---|\n| c | d |\n']) {
+      const { docx } = await convertMdToDocx(paper);
+      const came = await afterEdit(docx, xml => {
+        const [comment, start, end] = /(<w:commentRangeStart [^>]*>).*?(<w:commentRangeEnd .*?<w:commentReference [^>]*><\/w:r>)/s.exec(xml)!;
+        return edit(inline(xml).replace(inline(comment), () => inline(comment).replace(end, () => end.replace('<w:r>', '<m:r>').replace('</w:r>', '</m:r>'))), start, end.replace('<w:r>', '<m:r>').replace('</w:r>', '</m:r>'));
+      });
+      expect(came).toBe(paper.replace(typed === '7' ? '+1' : 'x+', typed === '7' ? '+7' : 'z+'));
+    }
+  });
+
+  test('a highlight on a displayed equation, with a comment on the link right after it', async () => {
+    const { docx } = await convertMdToDocx(`The rate ${BLOCK}x+1${BLOCK}[b](https://e.org) {>>c<<}z.\n`);
+    const both = (xml: string) => {
+      const [comment, start] = /(<w:commentRangeStart [^>]*>).*?<w:commentReference [^>]*><\/w:r>/s.exec(xml)!;
+      // Which Word starts in the link's field
+      return lit(xml).replace(comment, '').replace(/<w:hyperlink[^>]*>(.*?)<\/w:hyperlink>/s, inField(start).replace('"u"', '"https://e.org"') + comment.slice(start.length));
+    };
+    expect(await afterEdit(docx, both)).toBe(`The rate {==${BLOCK}x+1${BLOCK}==}{==[b](https://e.org)==}{>>c<<} z.\n`);
+    expect(await afterEdit(docx, xml => changed(both(xml)))).toBe(`The rate {==${BLOCK}x+2${BLOCK}==}{==[b](https://e.org)==}{>>c<<} z.\n`);
+  });
+
+  test('a link from the paragraph before to an equation someone edits, displayed between two lines', async () => {
+    const { docx } = await convertMdToDocx('One.\n\nThe rate\n' + BLOCK + '\nx+1\n' + BLOCK + '\nrose.\n'), [start, end] = inField('').replace('"u"', '"https://e.org"').split('$1');
+    const came = await afterEdit(docx, xml => inline(xml).replace(/<w:r>(?=<w:t[^>]*>One)/, () => start + '<w:r>').replace('</m:oMath>', () => '</m:oMath>' + end).replace(/(<m:t[^>]*>)1</, '$12<'));
+    expect(came).toMatch(/\[[^\]]*\$x\+2\$\]\(https:\/\/e\.org\)/);
+  });
+
+  test('an equation someone replaces with changes tracked, alone in a cell', async () => {
+    const { docx } = await convertMdToDocx('| $x$ | b |\n|---|---|\n| c | d |\n');
+    const came = await afterEdit(docx, xml => xml.replace(/<m:oMath>(.*?)<\/m:oMath>/s, `<m:oMathPara><w:del ${CHANGE}>$&</w:del><m:oMath><m:r><w:ins ${CHANGE.replace('90', '91')}><m:t>z</m:t></w:ins></m:r></m:oMath></m:oMathPara>`));
+    expect(came).toMatch(/\{--[^{]*x/);
+    expect(came).toMatch(/\{\+\+[^{]*z/);
+  });
+
+  test('a tracked change around an equation alone in a cell', async () => {
+    const { docx } = await convertMdToDocx('| $x$ | b |\n|---|---|\n| c | d |\n');
+    expect(await afterEdit(docx, xml => xml.replace(/<m:oMath>(.*?)<\/m:oMath>/s, '<m:oMathPara><w:ins ' + CHANGE + '><m:oMath>$1<m:r><m:t>+z</m:t></m:r></m:oMath></w:ins></m:oMathPara>'))).toContain('x+z');
+  });
+
+  // Which Markdown can't have on part of a displayed equation, or on one at all
+  test.each([
+    ['a highlight on part of', (xml: string) => xml.replace('<m:r>', '<m:r><w:rPr><w:highlight w:val="yellow"/></w:rPr>'), '${==x==}+1$'],
+    ['a link on', (xml: string) => xml.replace(/<m:oMath>.*?<\/m:oMath>/s, inField('').replace('"u"', '"https://e.org"').replace('$1', () => '$&')), '[$x+1$](https://e.org)'],
+  ])('%s an equation displayed between two lines', async (_name, edit, expected) => {
+    const { docx } = await convertMdToDocx('The rate is\n' + BLOCK + '\nx+1\n' + BLOCK + '\nwhere it rose.\n');
+    expect(await afterEdit(docx, xml => edit(inline(xml)))).toBe('The rate is\n' + expected + '\nwhere it rose.\n');
+    expect(await afterEdit(docx, xml => edit(inline(xml)).replace(/(<m:t[^>]*>)1</, '$12<'))).toBe('The rate is\n' + expected.replace('1', '2') + '\nwhere it rose.\n');
+  });
+
+  // Whose mark Word has in it, before its text
+  test('a link on an environment beside text', async () => {
+    const { docx } = await convertMdToDocx('\\begin{align}\nx &= 1\n\\end{align} more\n');
+    expect(await afterEdit(docx, inline)).toBe('\\begin{align}\nx &= 1\n\\end{align} more\n');
+    const within = (xml: string) => inline(xml).replace(/(<w:bookmarkStart [^>]*_MdWritten[^>]*><w:bookmarkEnd [^>]*>)(<m:oMath>.*?)(?=<m:r>)/s, '$2$1');
+    for (const saved of [inline, within]) expect(await afterEdit(docx, xml => saved(xml).replace(/<m:oMath>.*?<\/m:oMath>/s, inField('').replace('"u"', '"https://e.org"').replace('$1', () => '$&')))).toMatch(/^\[\$[^]*x &= 1[^]*\$\]\(https:\/\/e\.org\) more\n$/);
+  });
+
+  test('a comment on text in the run that has its reference', async () => {
+    const { docx } = await convertMdToDocx('A {#1}{#2}{/1}{/2}{#1>>c<<}{#2>>d<<} b\n');
+    const inRun = (xml: string) => xml.replace(/(<w:commentReference w:id="0"\/>)(<\/w:r>)/, '$1<w:t>text</w:t>$2');
+    expect(await afterEdit(docx, inRun)).toMatch(/\{#2\}.*text.*\{\/2\}|\{==text==\}/);
+  });
+
+  test('an equation someone puts in the reference to a note Word can\'t have', async () => {
+    const { docx } = await convertMdToDocx('A[^1].\n\n[^1]: See[^b] on.\n\n[^b]: Second.\n');
+    expect(await afterEdit(docx, xml => xml.replace(/(<w:t[^>]*>)\[\^b\](<\/w:t><\/w:r>)/, '$1[^$2<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:r>$1b]$2'), 'word/footnotes.xml')).toContain('See[^$x$&#98;] on.');
   });
 
   // Each took time in the square of its size

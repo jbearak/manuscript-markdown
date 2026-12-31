@@ -2822,3 +2822,25 @@ A {#a}here{/a}[^1]\n\n[^1]: See[^2]\n\n[^2]: Two.\n    {#a>>hello<<}\n
 A[^1].\n\n[^1]: See {#b}{#a}rates{/a} fell{/b}.\n    {#a>>one<<}\n    {#b>>two<<}\n
 A {==q==}{>>z<<}[^1].\n\n[^1]: {#2}{#1}c{/1}{/2} {#1>>one<<} {#2>>two<<}\n
 A\n{#a>>hello<<}{>>reply<<}\n\nB\n
+
+#: Displayed equations with highlights, comments and changes
+The {==$$x+1$$==} rose.\n
+The {====$$x+1$$=={red}==} rose.\n
+The {#1}{==$$x+1$$==}{/1}{#1>>c<<} rose.\n
+{#1}The {==$$x+1$$==} rose.{/1}{#1>>c<<}\n
+The {==$$x+1$$==}{#1}{/1}{#1>>c<<} rose.\n
+The {==$$x+1$$==}{==rose==}{>>c<<}.\n
+A[^1].\n\n[^1]: The {#1}{==$$x+1$$==}{/1}{#1>>c<<} rose.\n
+| a {==$$x+1$$==} b | c |\n|---|---|\n| {#1}{==$$y$$==}{/1}{#1>>c<<} | e |\n
+| a {#1}$$x+1$${/1}{#1>>c<<} b | c |\n|---|---|\n| d | e |\n
+The $${++x++}$$ rose.\n
+The $${++x^{2}++}$$ rose.\n
+$$\n{--\frac{1}{2}--}\n$$\n
+The ${++x^{2}++}$ rose.\n
+The {#1}$$x+1$${/1} rose.\n{#1>>c<<}\n
+The\n$$\nx{++y++}\n$$\nrose.\n
+The {++$$x+1$$++} rose.\n
+\begin{align}\nx{++y++}\n\end{align}\n
+The ${++\begin{pmatrix} a \\ b \end{pmatrix}++}x+1$ is.\n
+| ${--\begin{pmatrix} a \\ b \end{pmatrix}--}y$ | b |\n|---|---|\n| c | d |\n
+---\ntimezone: -05:00\n---\n\n{++See++}{@Bo (2026-01-04 10:00)} $\frac ab{++y++}$ and ${--x^{2}--}$.\n

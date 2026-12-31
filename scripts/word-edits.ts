@@ -47,13 +47,16 @@ const EDITS: Record<string, { tracked?: true; script: string[]; other?: string[]
   bold: { script: ['set bold of font object of selection to true'], other: ['set bold of font object of wordRange to true'], now: `**${ANCHOR}**` },
   comment: { script: ['make new Word comment at selection with properties {comment text:"Why?"}'], other: ['make new Word comment at wordRange with properties {comment text:"Why?"}'], now: ANCHOR },
 };
+const partsOf = async (path: string) => unpackZipEntries(new Uint8Array(readFileSync(path)));
+const text = (xml: string): string => [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map(([, words]) => words).join('');
+/** Whether the word is in bold in a document's `xml` */
+const isBold = (xml = ''): boolean => [...xml.matchAll(/<w:r[ >](?:(?!<\/w:r>)[\s\S])*<\/w:r>/g)].some(([run]) => text(run).includes(ANCHOR) && /<w:b\/>/.test(run));
 /** Whether the edit is in the file Word saved, before import is judged by it */
 async function isMade(name: string, path: string): Promise<boolean> {
-  const parts = await unpackZipEntries(new Uint8Array(readFileSync(path))), xml = parts.get('word/document.xml') ?? '', { tracked, now } = EDITS[name];
-  const text = (from: string) => [...from.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map(([, words]) => words).join('');
+  const parts = await partsOf(path), xml = parts.get('word/document.xml') ?? '', { tracked, now } = EDITS[name];
   const inserted = [...xml.matchAll(/<w:ins [^>]*[^/]>([\s\S]*?)<\/w:ins>/g)].map(([, of]) => text(of)).join('|'), deleted = [...xml.matchAll(/<w:delText[^>]*>([^<]*)</g)].map(([, words]) => words).join('');
   if (!/Word/.test(parts.get('docProps/app.xml') ?? '')) return false;
-  if (name === 'bold') return [...xml.matchAll(/<w:r[ >](?:(?!<\/w:r>)[\s\S])*<\/w:r>/g)].some(([run]) => text(run) === ANCHOR && /<w:b\/>/.test(run));
+  if (name === 'bold') return isBold(xml);
   if (name === 'comment') return (parts.get('word/comments.xml') ?? '').includes('Why?');
   if (tracked) return (!now || inserted.includes(ADDED)) && (now.includes(ANCHOR) ? text(xml).includes(now) : deleted.includes(ANCHOR));
   return now ? text(xml).includes(now) : !text(xml).includes(ANCHOR);
@@ -96,9 +99,11 @@ async function withAnchor(paper: string, k: number): Promise<[paper: string, doc
 // What can be between a word and the space beside it
 const MARKUP = String.raw`((?:[*_~=]+|\{[/#][^{}>]*\}|\{?\+\+\}?|\{@[^}]*\}|\{>>[^<]*<<\}|\{[a-z]+\})*)`;
 /** The ways the edit of `paper` can be written. Word takes a space beside a
- *  word it deletes, and a paper can have __ for bold */
-function edited(paper: string, name: string): string[] {
+ *  word it deletes, and a paper can have __ for bold, but not
+ *  where the word is in bold already, `wasBold` */
+function edited(paper: string, name: string, wasBold: boolean): string[] {
   const { now } = EDITS[name];
+  if (name === 'bold' && wasBold) return [paper];
   if (name === 'bold') return [now, `__${ANCHOR}__`].map(text => paper.replace(ANCHOR, text));
   if (now) return [paper.replace(ANCHOR, now)];
   return [paper, paper.replace(new RegExp(`([*_~]+)${ANCHOR}\\1`), ANCHOR)].flatMap(text => [text.replace(ANCHOR, ''), text.replace(new RegExp(' ' + MARKUP + ANCHOR), '$1'), text.replace(new RegExp(ANCHOR + MARKUP + ' '), '$1')]);
@@ -108,8 +113,8 @@ const uncommented = (text: string): string => text.replace(new RegExp(`\\{==${AN
 /** Without the widths of a grid table's columns, which go with its text */
 const flat = (text: string): string => text.replace(/^[ >]*[+|].*$/gm, line => line.replace(/([-= ])\1+/g, '$1'));
 /** What came back that isn't the edit alone, and what should have */
-function wrongIn(back: string, paper: string, name: string): [came: string, want: string] | undefined {
-  const texts = edited(paper, name);
+function wrongIn(back: string, paper: string, name: string, wasBold: boolean): [came: string, want: string] | undefined {
+  const texts = edited(paper, name, wasBold);
   const wants: Array<[string, string[]]> = EDITS[name].tracked ? [[side(back, true), texts.map(text => side(text, true))], [side(back, false), [side(paper, false)]]]
     : [[name === 'comment' ? uncommented(back) : back, texts]];
   if (name === 'comment' && !/>>[^<]*Why\?<<\}/.test(back)) return [back, 'the paper with the comment'];
@@ -120,7 +125,7 @@ function wrongIn(back: string, paper: string, name: string): [came: string, want
 const SMALL = '# A title\n\nSome *text* <!-- hidden --> with alpha in the middle.\n\nThe end.\n';
 const ways = Object.keys(EDITS).flatMap(name => tries && EDITS[name].other ? [name, name + ' (other)'] : [name]);
 const fileOf = (way: string): string => way.replace(/[ ,()]+/g, '-').replace(/-$/, '') + '.docx';
-const failed: Array<[file: string, error: unknown]> = [];
+const failed: Array<[file: string, error: unknown]> = [], made = new Set<string>();
 /** Has Word edit each paper, and puts it in the folder as export wrote it, with
  *  its Markdown, and as Word saved it */
 async function editAll(): Promise<void> {
@@ -134,6 +139,7 @@ async function editAll(): Promise<void> {
     try {
       edit(path, way === name ? EDITS[name] : { ...EDITS[name], script: EDITS[name].other! });
       copyFileSync(path, join(folder, 'edited-' + file));
+      made.add('edited-' + file);
     } catch (error) {
       // Word that can't edit or save one can't any
       if (!tries && /\(-1708\)|\(-10006\)/.test(String(error))) throw error;
@@ -144,12 +150,12 @@ async function editAll(): Promise<void> {
 if (!again) try { await editAll(); } finally { rmSync(own, { recursive: true, force: true }); }
 
 const right: Record<string, [number, number]> = {}, shown = failed.map(([file, error]) => file + '\n    ' + String(error).slice(0, 300));
-for (const file of readdirSync(folder).filter(name => /^edited-\d+-.*\.docx$/.test(name)).sort()) {
+for (const file of readdirSync(folder).filter(name => again ? /^edited-\d+-.*\.docx$/.test(name) : made.has(name)).sort()) {
   const way = [...ways, ...Object.keys(EDITS).map(name => name + ' (other)')].find(way => file.replace(/^edited-\d+-/, '') === fileOf(way))!, name = way.replace(' (other)', '');
   const tally = right[way] ??= [0, 0], paper = readFileSync(join(folder, file.slice('edited-'.length, -'.docx'.length) + '.md'), 'utf8');
   tally[1]++;
   if (!await isMade(name, join(folder, file))) { shown.push(file + "\n    Word didn't make the edit"); continue; }
-  const back = (await convertDocx(new Uint8Array(readFileSync(join(folder, file))))).markdown, wrong = wrongIn(back, paper, name);
+  const back = (await convertDocx(new Uint8Array(readFileSync(join(folder, file))))).markdown, wrong = wrongIn(back, paper, name, isBold((await partsOf(join(folder, file.slice('edited-'.length)))).get('word/document.xml')));
   writeFileSync(join(folder, file.replace(/\.docx$/, '.md')), back);
   if (!wrong) tally[0]++;
   else {
