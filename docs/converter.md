@@ -43,7 +43,7 @@ A few rare forms change even where nobody edited the file. The spaces that cente
 
 ### Files saved in Word
 
-Word rewrites much of a file when it saves one, even with no edits: it writes links to files from the disk's root, makes equations in headings bold, drops left alignment, and joins two tracked changes with nothing between them. Word for the web also drops the spaces in equations. Import puts these back where nobody edited them.
+Word rewrites much of a file when it saves one, even with no edits: it writes links to files from the disk's root, makes equations in headings bold, drops left alignment, and joins two tracked changes with nothing between them. Word for the web also drops the spaces in equations. Import puts these back where nobody edited them. But an equation with a [credited change](criticmarkup.md#change-attribution) in it stays without the spaces.
 
 Some things Word can't keep:
 

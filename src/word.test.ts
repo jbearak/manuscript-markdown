@@ -318,12 +318,13 @@ test.each([
 // Word for the web leaves out spaces that are alone in a run of an equation
 test.each([['as it leaves them', (xml: string) => xml], ['and Word then joins its runs', (xml: string) => xml.replace(/<m:r><m:t \/><\/m:r>/g, '').replace(/(?:<m:r><m:t>[^<]*<\/m:t><\/m:r>)+/g, runs => '<m:r><m:t>' + runs.replace(/<[^>]*>/g, '') + '</m:t></m:r>')]])('equations Word for the web saved are the paper\'s, %s', async (_name, then) => {
   const block = '$' + '$', paper = 'The $x = y$ of $z\t<\t1$ and $\\text{a b} = \\mathbf{c} d$.\n\n' + block + '\n\\begin{align*}\na &= b\n\\end{align*}\n' + block + '\n\nSo $a {++b++} = c$, $a = {==b==} + c$ and\n\n' + block + '\na {--b--} = c\n' + block + '\n', { docx } = await convertMdToDocx(paper);
-  const saved = (xml: string) => then(xml.replace(/<m:t>\s+<\/m:t>/g, '<m:t />'));
+  const saved = (xml: string) => then(xml.replace(/<m:t>[ \t\n]+<\/m:t>/g, '<m:t />'));
   expect(await afterEdit(docx, saved, undefined, 'Microsoft Word for the web')).toBe(paper);
   expect(await afterEdit(docx, xml => saved(xml).replace(/y(?=<\/m:t>)/, 'w'), undefined, 'Microsoft Word for the web')).toBe(paper.replace('x = y', 'x=w'));
   // A space someone changed isn't one of those
   const spaced = await convertMdToDocx('The $x\\,y = z$.\n');
-  expect(await afterEdit(spaced.docx, xml => saved(xml).replace('\u2009', '\u2003'), undefined, 'Microsoft Word for the web')).not.toContain('x\\,y');
+  expect(await afterEdit(spaced.docx, saved, undefined, 'Microsoft Word for the web')).toBe('The $x\\,y = z$.\n');
+  expect(await afterEdit(spaced.docx, xml => saved(xml).replace('\u2009', '\u2003'), undefined, 'Microsoft Word for the web')).toBe('The $x\u2003y=z$.\n');
 });
 
 // Each a file Word edited, with something Word wrote that isn't its rewriting
