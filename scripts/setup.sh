@@ -78,7 +78,7 @@ echo ""
 
 # Step 4: Install to editors
 echo "Installing extension to editors..."
-EDITORS=("code" "code-insiders" "codium" "kiro" "antigravity" "cursor" "windsurf")
+EDITORS=("code" "code-insiders" "codium" "kiro" "antigravity" "cursor" "windsurf" "positron")
 INSTALLED=0
 
 for editor in "${EDITORS[@]}"; do
