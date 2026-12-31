@@ -424,6 +424,7 @@ p\n\n> | t |\n> |---|\n> | u |\n\nq
 {==some text==}{>>@Alice | Parent<<}
 {==some text==}{>> Parent <<}
 {==some text==}{>>@Alice (yesterday) | Parent<<}
+{==some text==}{>>@Kim Lee (CDC) | Parent<<}
 
 #: Highlights in braces
 A {==$x$==} B {==a *b* c==}, {==x==}{>>n<<} {==y==}.

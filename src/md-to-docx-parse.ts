@@ -456,7 +456,9 @@ function parseCommentContent(content: string): { author?: string; date?: string;
       const open = header.endsWith(')') ? header.indexOf('(', afterGroup) : -1;
       if (open > 0 && open < header.length - 2) {
         const date = header.slice(open + 1, -1).trim();
-        return { author: header.slice(0, open).trimEnd(), ...(date ? { date } : {}), text };
+        // A last one that normalizeToUtcIso can't read as a date does too, as
+        // in `@Kim (CDC)`: Word makes 1900 of a date that isn't one
+        if (!date || !isNaN(Date.parse(date.replace(' ', 'T')))) return { author: header.slice(0, open).trimEnd(), ...(date ? { date } : {}), text };
       }
       return { author: header, text };
     }

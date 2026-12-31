@@ -1,7 +1,8 @@
 import { describe, test, expect } from 'bun:test';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import { formatLocalIsoMinute, getLocalTimezoneOffset } from './converter';
-import { normalizeToUtcIso } from './md-to-docx';
+import { convertMdToDocx, normalizeToUtcIso } from './md-to-docx';
+import { unpackZipEntries } from './word-automation';
 
 describe('frontmatter timezone field', () => {
   test('parseFrontmatter extracts timezone', () => {
@@ -122,5 +123,21 @@ describe('date roundtrip: formatLocalIsoMinute → normalizeToUtcIso', () => {
       const backToUtc = normalizeToUtcIso(localFormatted);
       expect(backToUtc).toBe(utcDate);
     }
+  });
+});
+
+describe('a comment whose name ends in brackets', () => {
+  const comments = async (name: string) => {
+    const { docx } = await convertMdToDocx(`A {==word==}{>>@${name} | Why?\n\n{>>@${name} | So.<<}<<} here.`);
+    return [...((await unpackZipEntries(docx)).get('word/comments.xml') ?? '').matchAll(/<w:comment [^>]*>/g)].map(([tag]) => [/w:author="([^"]*)"/.exec(tag)?.[1], /w:date="([^"]*)"/.exec(tag)?.[1]]);
+  };
+
+  // Word makes 1900 of a date that isn't one, so what they hold would be lost
+  test.each(['Kim Lee (CDC)', 'Kim Lee (yesterday)'])('keeps them in the name where they are no date: %s', async name => {
+    expect(await comments(name)).toEqual([[name, undefined], [name, undefined]]);
+  });
+
+  test.each([['2024-01-15 10:30Z', '2024-01-15T10:30:00Z'], ['2024-01-15', '2024-01-15T00:00:00Z']])('reads a date in them: %s', async (written, date) => {
+    expect(await comments(`Kim Lee (CDC) (${written})`)).toEqual([['Kim Lee (CDC)', date], ['Kim Lee (CDC)', date]]);
   });
 });
