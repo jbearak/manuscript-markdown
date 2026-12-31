@@ -410,6 +410,7 @@ describe('what someone did in Word isn\'t undone', () => {
   // Which Word puts in the equation then
   test.each([
     ['the last character', '7', (xml: string, start: string, end: string) => xml.replace(end, '').replace(/<m:r>(?=<m:t[^>]*>1<)/, () => end + '<m:r>').replace('>1<', '>7<')],
+    ['the last character, which has the reference in its run', '7', (xml: string, _start: string, end: string) => xml.replace(end, '').replace(/<m:r>(?=<m:t[^>]*>1<)/, () => end.replace('</m:r>', '')).replace('>1<', '>7<')],
     ['the first character', 'z', (xml: string, start: string) => xml.replace(start, '').replace(/>x<\/m:t><\/m:r>/, () => '>z</m:t></m:r>' + start)],
   ])('a comment on an equation where someone retypes %s', async (_name, typed, edit) => {
     for (const paper of [`The {#1}${BLOCK}x+1${BLOCK}{/1}{#1>>c<<} rose.\n`, `The {#1}${BLOCK}x+1${BLOCK}{/1} rose.\n{#1>>c<<}\n`, 'The {==$x+1$==}{>>c<<} rose.\n', 'The {==$a^{x+1}$==}{>>c<<} rose.\n', '| {==$x+1$==}{>>c<<} | b |\n|---|---|\n| c | d |\n']) {

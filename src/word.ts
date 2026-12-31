@@ -144,6 +144,18 @@ function apart(node: XmlNode, isMark: (node: XmlNode) => boolean): XmlNode[] {
   return out;
 }
 
+/** Gives each comment's reference in a run of an equation's `nodes`, at any
+ *  depth, a run of its own after that, which keeps its text */
+function takeReferencesOut(nodes: XmlNode[]): void {
+  const referencesIn = (node: XmlNode) => asXmlNodes(node['m:r']).filter(child => child['w:commentReference'] !== undefined);
+  for (const node of nodes) if (node['m:r'] === undefined) takeReferencesOut(asXmlNodes(node[kindOf(node)]));
+  if (nodes.some(node => referencesIn(node).length > 0)) spliceAll(nodes, 0, nodes.length, nodes.flatMap(node => {
+    const references = referencesIn(node), rest = asXmlNodes(node['m:r']).filter(child => !references.includes(child));
+    const own = references.map((reference): XmlNode => ({ 'w:r': [reference] }));
+    return references.length > 0 && rest.every(child => kindOf(child).endsWith('rPr')) ? own : [references.length > 0 ? { ...node, 'm:r': rest } : node, ...own];
+  }));
+}
+
 function equationsApart(node: XmlNode, isMark: (node: XmlNode) => boolean): XmlNode[] {
   const isPara = node['m:oMathPara'] !== undefined, para = asXmlNodes(node['m:oMathPara']);
   // One in a tracked change, which has none of what Word joins
@@ -164,7 +176,9 @@ function equationsApart(node: XmlNode, isMark: (node: XmlNode) => boolean): XmlN
   };
   const out: XmlNode[] = [];
   for (const equation of equations) {
-    const held = asXmlNodes(equation['m:oMath']), last = held[held.length - 1];
+    const held = asXmlNodes(equation['m:oMath']);
+    takeReferencesOut(held);
+    const last = held[held.length - 1];
     leading(held, out);
     // The line break after one alone on its line, as it displays that
     const inner = asXmlNodes(last?.['m:r']), change = inner.find(isChange), broken = change ? asXmlNodes(change[kindOf(change)]) : inner;
@@ -172,18 +186,12 @@ function equationsApart(node: XmlNode, isMark: (node: XmlNode) => boolean): XmlN
     if (isBreak) held.pop();
     // Where a comment starts or ends, which Word has in it between two, or
     // where someone typed right before the start or after the end
-    const commentOf = (child: XmlNode): XmlNode | undefined => {
-      const reference = childOf(asXmlNodes(child['m:r']), 'w:commentReference');
-      return reference ? { 'w:r': [reference] } : child['w:commentRangeStart'] !== undefined || child['w:commentRangeEnd'] !== undefined ? child : undefined;
-    };
+    const isComment = (child: XmlNode): boolean => child['w:commentRangeStart'] !== undefined || child['w:commentRangeEnd'] !== undefined || isReference(child);
     // Those in a part of it, as an exponent, taken out of that
     const commentsIn = (part: XmlNode): XmlNode[] => {
       if (part['m:r'] !== undefined) return [];
-      const nodes = asXmlNodes(part[kindOf(part)]), found = nodes.flatMap((child): XmlNode[] => {
-        const comment = commentOf(child);
-        return comment ? [comment] : commentsIn(child);
-      });
-      if (nodes.some(commentOf)) spliceAll(nodes, 0, nodes.length, nodes.filter(child => !commentOf(child)));
+      const nodes = asXmlNodes(part[kindOf(part)]), found = nodes.flatMap(child => isComment(child) ? [child] : commentsIn(child));
+      if (nodes.some(isComment)) spliceAll(nodes, 0, nodes.length, nodes.filter(child => !isComment(child)));
       return found;
     };
     let piece: XmlNode[] = [], between: XmlNode[] = [], after: XmlNode[] = [], isApart = false;
@@ -193,8 +201,7 @@ function equationsApart(node: XmlNode, isMark: (node: XmlNode) => boolean): XmlN
       [piece, after] = [[], []];
     };
     for (const child of held) {
-      const beside = isMark(child) ? child : commentOf(child);
-      if (beside) { between.push(beside); continue; }
+      if (isMark(child) || isComment(child)) { between.push(child); continue; }
       if (piece.length === 0 || between.some(one => attributeOf(one, 'w:name').startsWith('_MdWritten'))) {
         isApart ||= piece.length > 0;
         take();
