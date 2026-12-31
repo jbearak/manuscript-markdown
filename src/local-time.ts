@@ -17,3 +17,41 @@ export function formatLocalIsoMinute(ts: string, timezone?: string): string {
   }
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }
+
+/**
+ * Normalize a date string to UTC ISO format for Word XML.
+ * Handles:
+ * - ISO with offset: "2024-01-15T10:30-05:00" → "2024-01-15T15:30:00Z"
+ * - ISO with Z: "2024-01-15T15:30:00Z" → passed through
+ * - Local format without offset: "2024-01-15 10:30" → uses fallbackTz to build UTC
+ * - Already UTC ISO: returned as-is
+ */
+export function normalizeToUtcIso(dateStr: string, fallbackTz?: string): string {
+  if (!dateStr) return '';
+
+  // If the string already has a timezone offset (+ or - after time, or trailing Z), parse directly
+  const hasOffset = /[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})/.test(dateStr);
+  if (hasOffset) {
+    const dt = new Date(dateStr);
+    if (!isNaN(dt.getTime())) return stripMillis(dt.toISOString());
+  }
+
+  // Local date format like "2024-01-15T10:30" or "2024-01-15 10:30"
+  // Append fallback timezone to interpret correctly
+  const normalized = dateStr.replace(' ', 'T');
+  if (fallbackTz) {
+    const dt = new Date(normalized + fallbackTz);
+    if (!isNaN(dt.getTime())) return stripMillis(dt.toISOString());
+  }
+
+  // Last resort: parse as-is (system local time interpretation)
+  const dt = new Date(normalized);
+  if (!isNaN(dt.getTime())) return stripMillis(dt.toISOString());
+
+  // If nothing works, return the original string
+  return dateStr;
+}
+
+function stripMillis(iso: string): string {
+  return iso.replace(/\.\d{3}Z$/, 'Z');
+}

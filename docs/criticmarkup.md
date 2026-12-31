@@ -64,7 +64,7 @@ Some edits to an equation’s structure require replacing the whole equation in 
 
 ### Comment `{>>text<<}`
 
-Adds a comment annotation. With author attribution enabled, comments support `@Author | text` (author only) and `@Author (Date) | text` (author + timestamp).
+Adds a comment annotation. With author attribution enabled, comments support `@Author | text` (author only) and `@Author (Date) | text` (author + timestamp). Brackets that don’t hold a date, as in `@Kim Lee (CDC) | text`, are part of the name.
 
 ```markdown
 This needs review.{>>Consider rephrasing this section<<}

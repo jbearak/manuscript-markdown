@@ -31,6 +31,7 @@ import { holdsRawHtmlLineEnd } from './md-to-docx-styles';
 import { imageAltMarkdown } from './converter';
 import { imagePathsWithSpaces } from './image-paths';
 import { imageUrlAsWritten, sectionReferenceLinks, wordSectionPaths, type SectionFolders } from './markdown-embed-paths';
+import { normalizeToUtcIso } from './local-time';
 import { normalizeNewlines } from './newlines';
 import { MAX_NAME_LENGTH, parseColWidths } from './frontmatter';
 import { parseImageDimension } from './image-utils';
@@ -454,10 +455,10 @@ function parseCommentContent(content: string): { author?: string; date?: string;
       // Earlier parenthesized groups belong to the name.
       const afterGroup = header.lastIndexOf(')', header.length - 2) + 1;
       const open = header.endsWith(')') ? header.indexOf('(', afterGroup) : -1;
-      if (open > 0 && open < header.length - 2) {
-        const date = header.slice(open + 1, -1).trim();
-        return { author: header.slice(0, open).trimEnd(), ...(date ? { date } : {}), text };
-      }
+      const date = open > 0 ? header.slice(open + 1, -1).trim() : '', utc = normalizeToUtcIso(date);
+      // A last one that isn't a date does too, as in `@Kim (CDC)`, as Word
+      // makes 1900 of a date that isn't one
+      if (/^\d{4}-\d\d-\d\dT/.test(utc) && !isNaN(Date.parse(utc))) return { author: header.slice(0, open).trimEnd(), date, text };
       return { author: header, text };
     }
   }
