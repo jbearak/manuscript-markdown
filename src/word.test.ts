@@ -321,6 +321,9 @@ test.each([['as it leaves them', (xml: string) => xml], ['and Word then joins it
   const saved = (xml: string) => then(xml.replace(/<m:t>\s+<\/m:t>/g, '<m:t />'));
   expect(await afterEdit(docx, saved, undefined, 'Microsoft Word for the web')).toBe(paper);
   expect(await afterEdit(docx, xml => saved(xml).replace(/y(?=<\/m:t>)/, 'w'), undefined, 'Microsoft Word for the web')).toBe(paper.replace('x = y', 'x=w'));
+  // A space someone changed isn't one of those
+  const spaced = await convertMdToDocx('The $x\\,y = z$.\n');
+  expect(await afterEdit(spaced.docx, xml => saved(xml).replace('\u2009', '\u2003'), undefined, 'Microsoft Word for the web')).not.toContain('x\\,y');
 });
 
 // Each a file Word edited, with something Word wrote that isn't its rewriting

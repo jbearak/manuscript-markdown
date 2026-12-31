@@ -20,7 +20,7 @@ import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
 import { apartFromCurrency, asXmlNodes, endsInLatexComment, latexCommentStart, ommlToLatex, type XmlNode } from './omml';
-import { normalizeTrackedMath } from './tracked-math';
+import { normalizeTrackedMath, pushedMathChanges } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, frontmatterRange, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
@@ -44,7 +44,7 @@ import { getDisplayWidth as displayWidthOf, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_
 import { BibtexReader, escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
-import { bibtexNameParts, buildItemData, citeprocFieldText, generateMathXml } from './md-to-docx-citations';
+import { bibtexNameParts, buildItemData, citeprocFieldText, generateMathXml, generateTrackedMathXml } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, commentsExtendedXml, commentsXml, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
@@ -12973,9 +12973,14 @@ export function trackedEquationMark(source: string, fence: string, xml: string, 
   const isSame = isCredited || fence !== '' && source === (display ? `\n${latex}\n` : latex);
   return AS_WRITTEN + JSON.stringify([source, isSame ? '' : latex, fence, ...change && !isSame ? [change] : []]);
 }
-/** An equation's `latex` without its spaces that mean nothing, which Word for
- *  the web leaves out: all but those in \text{} and after a \ */
-const withoutPadding = (latex: string): string => latex.replace(/\\(?:text\w*|mbox)\s*\{(?:[^{}]|\{[^{}]*\})*\}|\\[\\ ]|\s+/g, part => part.startsWith('\\') ? part : '');
+/** What import writes for an equation the paper has as `source` once Word for
+ *  the web saved it, which leaves out spaces that are alone in a run and that
+ *  export, as they mean nothing, doesn't say to keep. With no credits */
+function latexFromTheWeb(source: string, display: boolean): string {
+  const parts = splitCriticMarkupInMath(source);
+  const xml = parts ? pushedMathChanges(generateTrackedMathXml(parts, (tag, held) => `<${tag} w:author="">${held}</${tag}>`, undefined, display), () => 0) : generateMathXml(source, display);
+  return withoutRevisionHeaders(() => equationOfMathXml(xml.replace(/<m:t>[ \t\r\n]+<\/m:t>/g, '<m:t/>'), display)).latex.replace(REVISION_MARKS_RE, '');
+}
 type TrackedForm = [written: string, imported: string, change?: string];
 /** What such a mark says, with how the paper writes the equation as
  *  equationMark has it. One with no fence in it, as export wrote before,
@@ -13036,10 +13041,7 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
     if (latex === undefined && !tracked) read.set(written, latex = equationOfMathXml(generateMathXml(source, display), display).latex);
     // With the marks of changes no one is credited with, which the paper's are
     const change = tracked?.[2], own = tracked ? item.latex.replaceAll(markedRevisionHeader(undefined, true), '') : item.latex;
-    // Where import writes one with changes in it as the paper does, that's
-    // all its mark says
-    const isOwn = withoutPadding(latex || source) === withoutPadding(own);
-    if (isOwn && own && (!change || item.revision?.type === change && !revisionHeader(item.revision))) {
+    if (own && (latex === own || latexFromTheWeb(source, display) === own) && (!change || item.revision?.type === change && !revisionHeader(item.revision))) {
       item.latex = display ? AS_WRITTEN + written : source;
       // Which the paper has in it
       if (change) delete item.revision;
