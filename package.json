@@ -2,7 +2,7 @@
   "name": "manuscript-markdown",
   "displayName": "Manuscript Markdown",
   "description": "Write your paper in Markdown, spend less time formatting it, and review it with coauthors in Microsoft Word.",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "engines": {
     "vscode": "^1.103.2"
   },
