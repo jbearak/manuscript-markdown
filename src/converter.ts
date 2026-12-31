@@ -12973,6 +12973,9 @@ export function trackedEquationMark(source: string, fence: string, xml: string, 
   const isSame = isCredited || fence !== '' && source === (display ? `\n${latex}\n` : latex);
   return AS_WRITTEN + JSON.stringify([source, isSame ? '' : latex, fence, ...change && !isSame ? [change] : []]);
 }
+/** An equation's `latex` without its spaces that mean nothing, which Word for
+ *  the web leaves out: all but those in \text{} and after a \ */
+const withoutPadding = (latex: string): string => latex.replace(/\\(?:text\w*|mbox)\s*\{(?:[^{}]|\{[^{}]*\})*\}|\\[\\ ]|\s+/g, part => part.startsWith('\\') ? part : '');
 type TrackedForm = [written: string, imported: string, change?: string];
 /** What such a mark says, with how the paper writes the equation as
  *  equationMark has it. One with no fence in it, as export wrote before,
@@ -13033,7 +13036,10 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
     if (latex === undefined && !tracked) read.set(written, latex = equationOfMathXml(generateMathXml(source, display), display).latex);
     // With the marks of changes no one is credited with, which the paper's are
     const change = tracked?.[2], own = tracked ? item.latex.replaceAll(markedRevisionHeader(undefined, true), '') : item.latex;
-    if (latex === own && own && (!change || item.revision?.type === change && !revisionHeader(item.revision))) {
+    // Where import writes one with changes in it as the paper does, that's
+    // all its mark says
+    const isOwn = withoutPadding(latex || source) === withoutPadding(own);
+    if (isOwn && own && (!change || item.revision?.type === change && !revisionHeader(item.revision))) {
       item.latex = display ? AS_WRITTEN + written : source;
       // Which the paper has in it
       if (change) delete item.revision;
