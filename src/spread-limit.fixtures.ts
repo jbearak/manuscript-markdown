@@ -23,8 +23,8 @@ async function documentXml(docx: Uint8Array): Promise<string> {
 }
 
 /** The Markdown Word's document gives back */
-async function roundTrip(md: string, alwaysUseCommentIds = false): Promise<string> {
-  return (await convertDocx((await convertMdToDocx(md)).docx, undefined, { alwaysUseCommentIds })).markdown;
+async function roundTrip(md: string, alwaysUseCommentIds = false, keepLayout?: false): Promise<string> {
+  return (await convertDocx((await convertMdToDocx(md, { keepLayout })).docx, undefined, { alwaysUseCommentIds })).markdown;
 }
 
 /** The Markdown of Word's document after `edit` changes its XML */
@@ -108,14 +108,16 @@ export const SPREAD_LIMIT_CASES: Record<string, (n: number) => Promise<string> |
   'the comments before a tracked paragraph break': async n => String(count(await roundTrip('{--a' + '{>>c<<}'.repeat(n) + '\n\nb--}\n'), /\{>>c<<\}/g)),
   'the comments on an equation text follows': async n =>
     String(count(await roundTrip('a ' + repeat(n, i => '{#' + i + '}') + MATH_FENCE + 'x' + MATH_FENCE + repeat(n, i => '{/' + i + '}') + ' text\n' + repeat(n, i => '{#' + i + '>>c<<}', '\n') + '\n', true), /\{#\d+>>/g)),
-  'the comments in a note': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n', true), /\{#\d+>>/g)),
+  // As in a file from other than Word, which has none there
+  'the comments in a note': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n', true, false), /\{#\d+>>/g)),
   // Which import reaches the notes they reference by, from the document's
   'the references in a note': async n => String(count(await roundTrip('T.[^a]\n\n[^a]: N' + repeat(n, i => '[^b' + i + ']') + '.\n'
     + repeat(n, i => '\n[^b' + i + ']: B.\n')), /^\[\^[^\]]+\]: /gm)),
-  'the comments in a note before its next paragraph': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n\n    b\n', true), /\{#\d+>>/g)),
-  'the comments in a note before its code': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n\n    ```\n    x\n    ```\n', true), /\{#\d+>>/g)),
-  'the comments in a note before its equation': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n    ' + MATH_FENCE + 'x' + MATH_FENCE + '\n', true), /\{#\d+>>/g)),
-  'the comments in a note before its table': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n\n    | a |\n    |---|\n    | b |\n', true), /\{#\d+>>/g)),
+  'the comments held in a note': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n'), /\{>>c<<\}/g)),
+  'the comments in a note before its next paragraph': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n\n    b\n', true, false), /\{#\d+>>/g)),
+  'the comments in a note before its code': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n\n    ```\n    x\n    ```\n', true, false), /\{#\d+>>/g)),
+  'the comments in a note before its equation': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n    ' + MATH_FENCE + 'x' + MATH_FENCE + '\n', true, false), /\{#\d+>>/g)),
+  'the comments in a note before its table': async n => String(count(await roundTrip('T.[^1]\n\n[^1]: ' + comments(n) + '\n\n    | a |\n    |---|\n    | b |\n', true, false), /\{#\d+>>/g)),
   'the comments on an equation in a note': async n =>
     String(count(await roundTrip('T.[^1]\n\n[^1]: a ' + repeat(n, i => '{#' + i + '}') + MATH_FENCE + 'x' + MATH_FENCE + repeat(n, i => '{/' + i + '}') + ' text\n' + repeat(n, i => '    {#' + i + '>>c<<}', '\n') + '\n', true), /\{#\d+>>/g)),
 

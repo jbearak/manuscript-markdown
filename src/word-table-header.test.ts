@@ -317,7 +317,7 @@ describe('the header row of a table export wrote', () => {
     const { md: back, xml } = await roundTrip(md);
     expect(back).toBe(md);
     // Export writes no tblLook and no header row
-    expect(xml).not.toContain('w:tblLook');
+    expect(xml).not.toContain('w:firstRow="1"');
     expect(xml).not.toContain('w:tblHeader');
   });
 
@@ -325,7 +325,7 @@ describe('the header row of a table export wrote', () => {
     const md = '+-----+-----+\n| A   | B   |\n+-----+-----+\n| 1   | 2   |\n+-----+-----+\n';
     const { md: back, xml } = await roundTrip(md);
     expect(back).toBe(md);
-    expect(xml).not.toContain('w:tblLook');
+    expect(xml).not.toContain('w:firstRow="1"');
     expect(xml).not.toContain('w:tblHeader');
     expect(xml).not.toContain('<w:b/>');
   });

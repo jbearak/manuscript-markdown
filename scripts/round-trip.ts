@@ -5,6 +5,7 @@
  *   bun scripts/round-trip.ts paper.md other.md
  *   bun scripts/round-trip.ts --random 5000 --seed 3   random papers
  *   bun scripts/round-trip.ts --pairs                  every two kinds of block
+ *   bun scripts/round-trip.ts --cases                  each that once came back otherwise
  *   bun scripts/round-trip.ts --to folder ~/papers     their Word files, in a folder
  *   bun scripts/round-trip.ts --from folder ~/papers   back from those
  *
@@ -12,14 +13,15 @@
  * it includes and its .bib file, to the last byte. It only reads, but for
  * --to, so it can be run on any papers, which shows more than tests can.
  * Between --to and --from, another program can open and save the Word files,
- * as scripts/libreoffice-save.py has LibreOffice do.
+ * as scripts/libreoffice-save.py has LibreOffice do and scripts/word-save.ts
+ * Word.
  */
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { join, relative, resolve } from 'path';
 import fc from 'fast-check';
 import { blockPairs } from '../test/block-pairs';
 import { randomPaper } from '../test/random-paper';
-import { changedFiles } from '../test/round-trip';
+import { casesByTopic, changedFiles } from '../test/round-trip';
 
 /** The first lines that differ */
 function difference(was: string, came: string): string {
@@ -32,7 +34,7 @@ function difference(was: string, came: string): string {
 
 function papersIn(path: string): string[] {
   if (!statSync(path).isDirectory()) return [resolve(path)];
-  return readdirSync(path, { withFileTypes: true }).filter(entry => !entry.name.startsWith('.') && entry.name !== 'node_modules')
+  return readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1).filter(entry => !entry.name.startsWith('.') && entry.name !== 'node_modules')
     .flatMap(entry => entry.isDirectory() ? papersIn(join(path, entry.name)) : entry.isFile() && entry.name.endsWith('.md') ? [resolve(path, entry.name)] : []);
 }
 
@@ -40,12 +42,12 @@ const args = process.argv.slice(2);
 const option = (name: string): string | undefined => { const at = args.indexOf(name); return at === -1 ? undefined : args.splice(at, 2)[1]; };
 const to = option('--to'), from = option('--from');
 const random = option('--random'), seed = Number(option('--seed') ?? 1);
-const pairs = args.indexOf('--pairs');
-const papers: Array<[file: string, text: string]> = pairs !== -1 ? blockPairs(true) : random !== undefined
+const pairs = args.indexOf('--pairs'), cases = args.indexOf('--cases');
+const papers: Array<[file: string, text: string]> = pairs !== -1 ? blockPairs(true) : cases !== -1 ? casesByTopic().flatMap(([topic, texts]) => texts.map((text, k): [string, string] => [`${topic}, ${k + 1}`, text])) : random !== undefined
   ? fc.sample(randomPaper, { numRuns: Number(random), seed }).map((text, k) => [`random paper ${k + 1}`, text])
   : args.flatMap(papersIn).map(file => [file, readFileSync(file, 'utf8')]);
 if (papers.length === 0) {
-  console.error('Usage: bun scripts/round-trip.ts <file or folder>... | --random <papers> [--seed <seed>] | --pairs, with --to <folder> or --from <folder>');
+  console.error('Usage: bun scripts/round-trip.ts <file or folder>... | --random <papers> [--seed <seed>] | --pairs | --cases, with --to <folder> or --from <folder>');
   process.exit(2);
 }
 if (to !== undefined) mkdirSync(to, { recursive: true });
@@ -61,7 +63,7 @@ for (const [k, [file, text]] of papers.entries()) {
     }, from && resolve(from));
   } catch (error) { failure = error; }
   if (changed?.length === 0) same++;
-  else console.log((random === undefined && pairs === -1 ? relative(process.cwd(), file) : file) + (failure ? '\n  ' + String(failure) : '\n' + changed!.map(([name, was, came]) => (name === file ? '' : '  ' + name + '\n') + difference(was, came)).join('\n')));
+  else console.log((random === undefined && pairs === -1 && cases === -1 ? relative(process.cwd(), file) : file) + (failure ? '\n  ' + String(failure) : '\n' + changed!.map(([name, was, came]) => (name === file ? '' : '  ' + name + '\n') + difference(was, came)).join('\n')));
 }
 console.log(`${same} of ${papers.length} came back as they were.`);
 process.exit(same === papers.length ? 0 : 1);

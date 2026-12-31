@@ -1527,13 +1527,13 @@ describe('generateTable', () => {
     expect(result).toContain('<w:tblLook w:val="0020" w:firstRow="1"/>');
   });
 
-  it('does not emit tblLook firstRow when no header rows', () => {
+  it('says in tblLook that the first row is no header when no header rows', () => {
     const rows: MdTableRow[] = [
       { header: false, cells: [{ runs: [{ type: 'text', text: 'D' }] }] }
     ];
     const token: MdToken = { type: 'table', runs: [], rows };
     const result = generateTable(token, makeState());
-    expect(result).not.toContain('<w:tblLook');
+    expect(result).toContain('<w:tblLook w:val="0000" w:firstRow="0"');
   });
 
   it('emits tblHeader on header rows', () => {

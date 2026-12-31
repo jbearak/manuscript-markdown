@@ -202,7 +202,7 @@ export interface MdRun {
   spacesDropped?: [before: string, after: string]; // for such a one: the spaces beside it Word doesn't get either (see withoutUnwrittenMarkerSpaces)
   ownParagraph?: true; // comment_body_with_id: that it's in a paragraph of its own, which export joined to one beside it (see withQuoteCommentBodiesMerged)
   inPlace?: [before: string, after: string]; // comment_body_with_id: that it isn't where import writes one, on a line of its own after its paragraph's text, with what beside it Word doesn't get (see withoutCommentBodyLines)
-  source?: string; // comment_body_with_id: it as the source has it
+  source?: string; // comment_body_with_id: it as the source has it, with the replies that follow it
   unwrittenRangeMarker?: true; // for comment_range_start/end: of no range Word gets, as one of an ID with no body, which writes nothing (see prescanCommentIds)
   reservedCommentId?: number; // for critic_highlight: its comment's ID, if prescanCommentIds gave it one
   footnoteLabel?: string;   // for footnote_ref: the [^label] label
@@ -562,6 +562,7 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
     token.content = content;
     token.criticType = type;
     token.at = [span.contentStart, span.contentEnd];
+    if (span.kind === 'comment') token.source = restoreCriticLineBreaks(state.src.slice(start, span.end));
     if ('metadata' in span && span.metadata) Object.assign(token, span.metadata);
     token.references = state.env.references;
     token.inLinkText = inLinkText(state);
@@ -4110,6 +4111,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           body.replies = [...(body.replies ?? []), { author: token.author, date: token.date, text: token.commentText || '' },
             ...(token.replies ?? []).map(reply => ({ ...reply, parentReply }))];
           body.consecutiveReplies = true;
+          body.source = (body.source ?? '') + (token.source ?? '');
           if (token.resolved) body.resolvedReply = true;
         } else if (criticType === 'critic_comment') {
           const commentAnchorText = '';

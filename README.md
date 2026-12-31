@@ -2,7 +2,7 @@
 
 Write your paper in Markdown, spend less time formatting it, and review it with coauthors in Microsoft Word.
 
-**Trade drafts with coauthors in Word.** Send a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, convert it to Markdown and keep their tracked changes and comments. A git diff shows their edits, and the text they left alone stays as it was. The first trip through Word may tidy your Markdown, for example by joining hard-wrapped lines. [See the exceptions](#known-limitations).
+**Trade drafts with coauthors in Word.** Send a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, convert it to Markdown and keep their tracked changes and comments. A git diff shows their edits, and the text they left alone stays as it was. A paper nobody edited comes back exactly as it was. [See the exceptions](#known-limitations).
 
 ![A Word file back from coauthors beside the Markdown it imports to. The number is still linked to its results file, the citation is a citation key, the equation is LaTeX, the comment and tracked change are kept, and the table is one line that names its data file](https://raw.githubusercontent.com/jbearak/manuscript-markdown/main/docs/images/word-round-trip.png)
 

@@ -70,6 +70,20 @@ export function runAppleScript(lines: string[], timeoutMs = 120_000): string {
   return (result.stdout + '\n' + result.stderr).trim();
 }
 
+/** Has Word open our file at `path` and do `lines` in it, with no alerts, as
+ *  one stops it until someone answers. A file that isn't there raises one all
+ *  the same, so it's looked for first. */
+export function runInWord(path: string, lines: string[]): string {
+  if (!existsSync(path)) throw new Error('No file for Word to open: ' + path);
+  return runAppleScript([
+    'with timeout of 60 seconds', 'tell application "Microsoft Word"',
+    'set alertsBefore to display alerts', 'set display alerts to alerts none',
+    'try', 'open POSIX file "' + escapeAppleScriptString(path) + '"', ...lines,
+    'on error message number code', 'set display alerts to alertsBefore', 'error message number code', 'end try',
+    'set display alerts to alertsBefore', 'end tell', 'end timeout',
+  ], 90_000);
+}
+
 export function hasWordInstalled(): boolean {
   if (!isMacOS()) return false;
   const result = spawnSync('osascript', ['-e', 'id of application "Microsoft Word"'], {

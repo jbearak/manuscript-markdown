@@ -1487,7 +1487,7 @@ Named labels (e.g., `[^my-note]`) are preserved through DOCX round-trips via a `
 
 DOCX import writes the notes in the order of their labels, numbered labels by value and then named ones, whatever order they were defined in. Labels of one number, as `1a` and `1b`, keep the order of their references. A table in a note keeps its own settings, as its font size, either way.
 
-A note can refer to another, as `[^1]: See also[^2].` Word has no note in a note, so where the text refers to that note too, export writes the reference in the note as a cross-reference to it, which Word shows as the note's number, and otherwise as a note reference in the note, which Word's own editing doesn't make. Import reads both as the reference, and writes a note only other notes refer to after the notes the text refers to, in the order the notes before it reach it.
+A note can refer to another, as `[^1]: See also[^2].` Word has no note in a note, so where the text refers to that note too, export writes the reference in the note as a cross-reference to it, which Word shows as the note's number. Word can't hold a note only other notes refer to: export warns, writes the reference as the text `[^label]`, and keeps the note in the file's properties, from which import brings both back. PDF and HTML export show such a note. Import reads one in another program's Word file, and writes it after the notes the text refers to, in the order the notes before it reach it.
 
 Each note's tables and code blocks keep their settings and languages whatever turn import writes the note in, as where Word hides the text's references to a note another note shows, which then goes after the others.
 

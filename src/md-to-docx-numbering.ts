@@ -335,13 +335,14 @@ function lvlsWithTplc(lvls: string[]): string {
   }).join('\n');
 }
 
-/** Export's abstract numbering for bullets or numbers, at `abstractNumId`.
- *  `w15` says whether the part declares the namespace of its attribute. */
-function defaultAbstractNumXml(kind: 'bullet' | 'decimal', abstractNumId: number, w15 = true): string {
+/** Export's abstract numbering for bullets or numbers, at `abstractNumId`,
+ *  with the level `fromZero` starting at 0. `w15` says whether the part
+ *  declares the namespace of its attribute. */
+function defaultAbstractNumXml(kind: 'bullet' | 'decimal', abstractNumId: number, w15 = true, fromZero?: number): string {
   const lvls = Array.from({length: 9}, (_, i) => {
     const indent = (i + 1) * 720;
     const format = kind === 'bullet' ? '<w:numFmt w:val="bullet"/><w:lvlText w:val="•"/>' : '<w:numFmt w:val="decimal"/><w:lvlText w:val="%' + (i + 1) + '."/>';
-    return '<w:lvl w:ilvl="' + i + '"><w:start w:val="1"/>' + format + '<w:lvlJc w:val="left"/><w:pPr><w:ind w:left="' + indent + '" w:hanging="360"/></w:pPr></w:lvl>';
+    return '<w:lvl w:ilvl="' + i + '"><w:start w:val="' + (i === fromZero ? 0 : 1) + '"/>' + format + '<w:lvlJc w:val="left"/><w:pPr><w:ind w:left="' + indent + '" w:hanging="360"/></w:pPr></w:lvl>';
   });
   return '<w:abstractNum w:abstractNumId="' + abstractNumId + '"' + (w15 ? ' w15:restartNumberingAfterBreak="0"' : '') + '>\n' +
     '<w:nsid w:val="' + randomHex8() + '"/>\n' +
@@ -389,14 +390,20 @@ export function withOwnNums(xml: string, own: Map<number, ListKind>): string {
 export function numberingXml(startOverrides?: NumberingOverride[]): string {
   const durableId1 = Math.floor(Math.random() * 2000000000);
   const durableId2 = Math.floor(Math.random() * 2000000000);
+  // A list from 0 has an abstract numbering of its own that starts there. Word
+  // leaves the 0 out of a w:startOverride when it saves the file, and numbers
+  // the list from 1 the next time it opens it.
+  const fromZero = new Map((startOverrides ?? []).filter(o => o.start === 0).map((o, k) => [o, k + 2]));
 
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
     '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w15 w16cid">\n' +
     defaultAbstractNumXml('bullet', 0) +
     defaultAbstractNumXml('decimal', 1) +
+    [...fromZero].map(([o, id]) => defaultAbstractNumXml('decimal', id, true, o.ilvl)).join('') +
     '<w:num w:numId="1" w16cid:durableId="' + durableId1 + '"><w:abstractNumId w:val="0"/></w:num>\n' +
     '<w:num w:numId="2" w16cid:durableId="' + durableId2 + '"><w:abstractNumId w:val="1"/></w:num>\n' +
     // Emit extra w:num entries for ordered lists with their own start
-    (startOverrides ?? []).map(o => numberingOverrideXml(o, '1', true)).join('') +
+    (startOverrides ?? []).map(o => o.start !== 0 ? numberingOverrideXml(o, '1', true)
+      : '<w:num w:numId="' + o.numId + '" w16cid:durableId="' + Math.floor(Math.random() * 2000000000) + '"><w:abstractNumId w:val="' + fromZero.get(o) + '"/></w:num>\n').join('') +
     '</w:numbering>';
 }

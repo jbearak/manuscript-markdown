@@ -2807,3 +2807,40 @@ _(see https://x.com/ann_)_
 _See (__"Title" https://e.org/x__) for details._
 ___https://e.org/x__ y_
 *See (**"Title" https://e.org/x**) for details.*
+
+#: Comments and notes in notes, which Word can't have
+A[^1].\n\n[^1]: Seen {==b==}{>>c<<} {>>d<<} {>>e<<}\n
+A[^1].\n\n[^1]: Seen *a {==b==}{x}{>>c<<}{>>d<<} e* {++{==f==}{>>g<<}++}.\n
+A[^1].\n\n[^1]: {==a==}{x}{>>c<<} {==b==}{>>d<<} ==rates== and =={==e==}{>>f<<} g==.\n
+A[^1].\n\n[^1]: [a {#1}b{/1}{#1>>c<<}](u) and **{#2}d{/2} e**\n    {#2>>f<<}\n
+A[^1].\n\n[^1]: a\n\n    | b | {==c==}{>>@Ann \| d<<} |\n    |---|---|\n    | [^2] | {#1}e{/1}{#1>>@Ann \| f<<} |\n\n[^2]: Second.\n
+A[^1].\n\n[^1]: See {--[^2]--} and [a[^2] b](u), *c[^2]*.\n\n[^2]: Second[^3].\n\n[^3]: Third `[^1]`.\n
+A[^1] {#a}here{/a}.\n\n[^1]: B {#a>>hello<<}{>>reply<<}\n
+A[^1] {#a>>hello<<}{>>reply<<}\n\n[^1]: See[^2]\n\n[^2]: Two {#a}here{/a}.\n
+A {#x}r{/x}[^1]\n{#x>>mine<<}\n{#a>>hello<<}{>>reply<<}\n\n[^1]: See[^2]\n\n[^2]: Two {#a}here{/a}.\n
+A {#a}here{/a}[^1]\n\n[^1]: See[^2]\n\n[^2]: Two.\n    {#a>>hello<<}\n
+A[^1].\n\n[^1]: See {#b}{#a}rates{/a} fell{/b}.\n    {#a>>one<<}\n    {#b>>two<<}\n
+A {==q==}{>>z<<}[^1].\n\n[^1]: {#2}{#1}c{/1}{/2} {#1>>one<<} {#2>>two<<}\n
+A\n{#a>>hello<<}{>>reply<<}\n\nB\n
+
+#: Displayed equations with highlights, comments and changes
+The {==$$x+1$$==} rose.\n
+The {====$$x+1$$=={red}==} rose.\n
+The {#1}{==$$x+1$$==}{/1}{#1>>c<<} rose.\n
+{#1}The {==$$x+1$$==} rose.{/1}{#1>>c<<}\n
+The {==$$x+1$$==}{#1}{/1}{#1>>c<<} rose.\n
+The {==$$x+1$$==}{==rose==}{>>c<<}.\n
+A[^1].\n\n[^1]: The {#1}{==$$x+1$$==}{/1}{#1>>c<<} rose.\n
+| a {==$$x+1$$==} b | c |\n|---|---|\n| {#1}{==$$y$$==}{/1}{#1>>c<<} | e |\n
+| a {#1}$$x+1$${/1}{#1>>c<<} b | c |\n|---|---|\n| d | e |\n
+The $${++x++}$$ rose.\n
+The $${++x^{2}++}$$ rose.\n
+$$\n{--\frac{1}{2}--}\n$$\n
+The ${++x^{2}++}$ rose.\n
+The {#1}$$x+1$${/1} rose.\n{#1>>c<<}\n
+The\n$$\nx{++y++}\n$$\nrose.\n
+The {++$$x+1$$++} rose.\n
+\begin{align}\nx{++y++}\n\end{align}\n
+The ${++\begin{pmatrix} a \\ b \end{pmatrix}++}x+1$ is.\n
+| ${--\begin{pmatrix} a \\ b \end{pmatrix}--}y$ | b |\n|---|---|\n| c | d |\n
+---\ntimezone: -05:00\n---\n\n{++See++}{@Bo (2026-01-04 10:00)} $\frac ab{++y++}$ and ${--x^{2}--}$.\n

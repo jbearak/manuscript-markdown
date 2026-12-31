@@ -631,7 +631,7 @@ const MARK = /^_Md([A-Za-z]+)\d*(?:_[a-z\d]+)?_(\d+)$/;
  *  which each has the number of, and after a comment's start or end there,
  *  which LibreOffice puts them before, but for a paragraph's own, and before
  *  its start those that are a piece themselves */
-function withMarksInOrder(siblings: XmlNode[]): XmlNode[] {
+export function withMarksInOrder(siblings: XmlNode[]): XmlNode[] {
   const out: XmlNode[] = [];
   type Mark = { number: number; start: XmlNode; end: XmlNode };
   let own: Mark[] = [], others: Mark[] = [];
@@ -873,7 +873,7 @@ const escaped = (text: string): string => text.replace(/[\s"<>[\\\]^`{|}]/g, esc
 const withLetters = (text: string): string => escaped(text).replace(/%[C-F][\dA-F](?:%[89AB][\dA-F])+/g, escapes => { try { return decodeURIComponent(escapes); } catch { return escapes; } });
 
 /** A path without the . and .. in it that others before them take in */
-function withoutDots(path: string): string {
+export function withoutDots(path: string): string {
   const out: string[] = [], parts = path.split('/');
   parts.forEach((part, k) => {
     const isAway = part === '..' && out.length > 0 && out[out.length - 1] !== '..', isRoot = isAway && out.length === 1 && out[0] === '';

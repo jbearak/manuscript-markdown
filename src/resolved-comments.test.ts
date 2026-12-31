@@ -38,7 +38,6 @@ describe('resolved comments in Word', () => {
     ['right after a highlight', 'A ==b=={x}{>>@Al | note<<} c.', '1'],
     ['on a change', 'A {++b++}{x}{>>@Al | note<<} c.', '1'],
     ['in a table', '| a | b |\n| --- | --- |\n| {==c==}{x}{>>@Al \\| note<<} | d |', '1'],
-    ['in a note', 'A[^1].\n\n[^1]: Note {==b==}{x}{>>@Al | note<<}.', '1'],
     ['over lines', 'A {==b==}{x}{>>@Al | one\n\ntwo<<} c.', '1'],
     ['on a heading', '# A {==b==}{x}{>>@Al | note<<}', '1'],
   ])('%s, keeps its state', async (_, markdown, done) => {
@@ -53,7 +52,7 @@ describe('resolved comments in Word', () => {
   });
 
   test('come back as written', async () => {
-    for (const markdown of ['A {==b==}{x}{>>@Al | note<<} c.', 'A{x}{>>@Al | note<<} c.', 'A {==b==}{x}{>>@Al | note<<}{>>@Bo | reply<<} c.']) {
+    for (const markdown of ['A {==b==}{x}{>>@Al | note<<} c.', 'A{x}{>>@Al | note<<} c.', 'A {==b==}{x}{>>@Al | note<<}{>>@Bo | reply<<} c.', 'A[^1].\n\n[^1]: Note {==b==}{x}{>>@Al | note<<}.']) {
       expect(await roundTrip(markdown)).toBe(markdown);
     }
   });

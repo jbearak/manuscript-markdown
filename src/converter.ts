@@ -1,5 +1,5 @@
 import { formatLocalIsoMinute } from './local-time';
-import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, revisionHeadersOn, sameCredit, setRevisionTimezone, withoutRevisionHeaders, withRevisionHeaders, paperDate, writeDatesAs, writeRevisionHeaders } from './revision-metadata';
+import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeader, revisionHeaderAt, revisionHeadersOn, sameCredit, setRevisionTimezone, withoutRevisionHeaders, withRevisionHeaders, paperDate, writeDatesAs, writeRevisionHeaders } from './revision-metadata';
 
 export { formatLocalIsoMinute };
 
@@ -11,7 +11,11 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
-import { asExported, codeLookOf, copiesOf, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
+import { asExported, codeLookOf, copiesOf, type ExportedEquation, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
+import { resolveBasedOn } from './based-on';
+import { hyperlinkField } from './hyperlink-field';
+import { emphasizedStyles, isWord, putCommentsInCells, undoWord, wordAddresses } from './word';
+import { heldComments, heldNoteOf, NOTE_COMMENTS_PROPERTY, putBackComments, putBackLateMarks, putBackReferences, withElementsOf } from './note-comments';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -43,9 +47,9 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText, generateMathXml } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, commentsExtendedXml, commentsXml, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
-import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textForms, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
+import { writtenLabels, AFTER_TEXT, heldNoteLabels, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, noteOfMark, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textForms, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
 import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks, withReferencesByText } from './link-forms';
@@ -2123,62 +2127,6 @@ export function wordIgnoresStyle(element: string): boolean {
   return STYLES_WORD_IGNORES.has((tag === undefined ? '' : xmlAttribute(tag, 'w:styleId') ?? '').toLowerCase());
 }
 
-/**
- * Each style's value along its w:basedOn chain, as a style shows what it
- * doesn't set from the style it's based on: `combine(base's, own)`, from
- * the chain's far end, which `none` starts. A chain ends at a style `styles`
- * doesn't have, or where it comes back around to a style on it, as Word
- * doesn't write but a document can hold, so each style of such a loop has
- * the others from the one it's based on around to the one based on it.
- * `combine` must group as `{ ...a, ...b }` does, so that its result for a
- * run of styles is the same however it's taken. Each style is read once,
- * from its base's value, so that a chain of any length takes time in
- * proportion to its styles.
- */
-function resolveBasedOn<S extends { basedOn: string }, T>(styles: Map<string, S>, own: (style: S) => T, combine: (base: T, own: T) => T, none: T): Map<string, T> {
-  const resolved = new Map<string, T>();
-  const ownOf = (id: string) => own(styles.get(id)!);
-  for (const start of styles.keys()) {
-    // The styles from this one to one read already, or to the chain's end
-    const path: string[] = [];
-    const onPath = new Map<string, number>();
-    let base = none;
-    for (let id = start; ;) {
-      const known = resolved.get(id);
-      if (known !== undefined) {
-        base = known;
-        break;
-      }
-      const style = styles.get(id);
-      if (style === undefined) break;
-      const loopsAt = onPath.get(id);
-      if (loopsAt !== undefined) {
-        // A loop, c0 to ck-1, each based on the next and the last on c0:
-        // ci shows ci-1 down to c0, then ck-1 down to ci, each over the last
-        const loop = path.splice(loopsAt);
-        const last = new Array<T>(loop.length + 1);
-        last[loop.length] = none;
-        for (let i = loop.length - 1; i >= 0; i--) last[i] = combine(last[i + 1], ownOf(loop[i]));
-        let first = none;
-        for (let i = 0; i < loop.length; i++) {
-          resolved.set(loop[i], combine(first, last[i]));
-          first = combine(ownOf(loop[i]), first);
-        }
-        base = resolved.get(loop[0])!;
-        break;
-      }
-      onPath.set(id, path.length);
-      path.push(id);
-      id = style.basedOn;
-    }
-    for (let i = path.length - 1; i >= 0; i--) {
-      base = combine(base, ownOf(path[i]));
-      resolved.set(path[i], base);
-    }
-  }
-  return resolved;
-}
-
 /** Read styles.xml's styles' properties, and which are the defaults */
 export async function parseStyleLayouts(zip: JSZip): Promise<StyleLayouts> {
   const parsed = await readZipXml(zip, 'word/styles.xml');
@@ -3334,6 +3282,29 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
 }
 
 const isSavedByLibreOffice = async (zip: JSZip): Promise<boolean> => isLibreOffice(await readZipText(zip, 'docProps/app.xml'));
+/** Whether an address is how a program writes the paper's, `written`, in a
+ *  file it saved in `folder` */
+type IsSavedAddress = (address: string, written: string, folder?: string) => boolean;
+/** Which addresses `app`, the program that saved the file, wrote for the
+ *  paper's, in a file with the links in `contents` */
+const savedAddressesOf = (app: string | undefined, contents: ContentItem[][], layouts: DocumentLayout | undefined): IsSavedAddress =>
+  isLibreOffice(app) ? isSavedAddress : isWord(app) ? wordAddresses(contents.flatMap(content => writtenAddresses(content, layouts))) : (address, written) => address === written;
+/** The address of each link in `content` that has a mark, with the paper's,
+ *  once for a link in pieces, as where its text has formatting or a comment
+ *  is on part of it, for which each piece has a mark of its own */
+function writtenAddresses(content: ContentItem[], layouts: DocumentLayout | undefined, out: Array<[address: string, written: string]> = []): Array<[address: string, written: string]> {
+  let last: string | undefined;
+  for (const item of content) {
+    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const paragraph of cell.paragraphs) writtenAddresses(paragraph, layouts, out);
+    const href = 'href' in item ? item.href : undefined, link = href?.includes(AS_WRITTEN) ? href.replace(/_\d+$/, '') : undefined;
+    if (href !== undefined && link !== undefined && link !== last) {
+      const address = addressOf(href), target = partsOf<[string, string, string?]>(writtenOfMark(href.slice(address.length + 1), layouts), 'ss?s')?.[1];
+      if (target !== undefined) out.push([address, target]);
+    }
+    last = link;
+  }
+  return out;
+}
 /** Whether LibreOffice saved the file, even before another program did, by the
  *  styles of its notes' numbers: LibreOffice gives them one of its own, whose
  *  name is in its user's language, and Word and export "footnote reference" */
@@ -3346,24 +3317,54 @@ async function wasInLibreOffice(zip: JSZip, numberStyles: ReadonlySet<string>): 
   return false;
 }
 
-/** The nodes of the part at `path`, which LibreOffice saved, as export wrote
- *  them where no one edited them (see undoLibreOffice) */
-async function withoutLibreOffice(zip: JSZip, path: string, nodes: XmlNode[]): Promise<XmlNode[]> {
+/** The nodes of the part at `path`, which LibreOffice or Word saved, as export
+ *  wrote them where no one edited them (see undoLibreOffice and undoWord) */
+async function asExportWrote(zip: JSZip, path: string, nodes: XmlNode[]): Promise<XmlNode[]> {
+  const app = await readZipText(zip, 'docProps/app.xml');
+  if (!isLibreOffice(app) && !isWord(app)) return nodes;
   const stored = await extractChunkedCustomProp(zip, LAYOUT_PROPERTY), layout = stored ? readDocumentLayout(stored) : undefined;
-  const { images } = await parseDocumentRelationships(zip, path.replace('word/', 'word/_rels/') + '.rels');
+  if (!layout && !isLibreOffice(app)) return nodes;
   // A note can link to a bookmark in the body
   const body = path === 'word/document.xml' ? '' : await readZipText(zip, 'word/document.xml') ?? '';
   const bookmarks = new Set(Array.from(body.matchAll(/<w:bookmarkStart\s[^>]*?w:name="([^"]*)"/g), match => match[1]));
   const equations = new Map<string, XmlNode>();
-  const comments = new Map(Array.from((await readZipText(zip, 'word/comments.xml') ?? '').matchAll(/<w:comment\s([^>]*)>(.*?)<\/w:comment>/gs), ([, attributes, text]) => [/w:id="([^"]*)"/.exec(attributes)?.[1] ?? '', attributes.replace(/\s*w:id="[^"]*"/, '') + text.replace(/<w:p(?:\s[^>]*)?>/g, '')]));
-  return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, comments, mark => {
+  const exported: ExportedEquation = mark => {
     const written = writtenOfMark(mark, layout);
-    if (written === undefined || written.startsWith(AS_WRITTEN)) return undefined;
-    const { latex, display } = equationOfMark(written);
-    const equation = equations.get(written) ?? asXmlNodes(xmlParser(parserOptions).parse(generateMathXml(latex, display)))[0];
+    if (written === undefined) return undefined;
+    const known = equations.get(written), tracked = trackedForm(written);
+    // LibreOffice tracks no changes in one
+    if (known || written.startsWith(AS_WRITTEN) && (!tracked || isLibreOffice(app))) return known;
+    const { latex, display } = equationOfMark(tracked ? tracked[0] : written);
+    // With no changes in it, but all of it in one, which says it has some
+    const [equation] = asXmlNodes(xmlParser(parserOptions).parse(generateMathXml(tracked ? latex.replace(/\{(?:\+\+|--|~~|==)|(?:\+\+|--|~~|==)\}|~>/g, '') : latex, display)));
+    if (tracked) for (const math of [equation, ...asXmlNodes(equation['m:oMathPara'])]) if (math['m:oMath'] !== undefined) math['m:oMath'] = [{ 'w:ins': asXmlNodes(math['m:oMath']) }];
     equations.set(written, equation);
     return equation;
+  };
+  if (!isLibreOffice(app)) return undoWord(nodes, bookmarks, emphasizedStyles(await readZipText(zip, 'word/styles.xml') ?? ''), exported);
+  const { images } = await parseDocumentRelationships(zip, path.replace('word/', 'word/_rels/') + '.rels');
+  const comments = new Map(Array.from((await readZipText(zip, 'word/comments.xml') ?? '').matchAll(/<w:comment\s([^>]*)>(.*?)<\/w:comment>/gs), ([, attributes, text]) => [/w:id="([^"]*)"/.exec(attributes)?.[1] ?? '', attributes.replace(/\s*w:id="[^"]*"/, '') + text.replace(/<w:p(?:\s[^>]*)?>/g, '')]));
+  return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, comments, exported);
+}
+
+/** The ID that each comment of the notes has in a package, by the one it had */
+const noteComments = new WeakMap<JSZip, ReadonlyMap<string, string>>();
+/** Puts the comments of notes, which export takes out as Word can't have them,
+ *  back in `zip`'s comments, for all that reads those (see note-comments.ts) */
+async function withNoteComments(zip: JSZip): Promise<JSZip> {
+  const stored = await extractChunkedCustomProp(zip, NOTE_COMMENTS_PROPERTY);
+  if (!stored) return zip;
+  const [marked, comments = '', threads = '', inWord, names, written, renumbers] = await Promise.all([Promise.all(['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml'].map(path => readZipText(zip, path))), readZipText(zip, 'word/comments.xml'), readZipText(zip, 'word/commentsExtended.xml'), extractComments(zip), extractCommentIdMapping(zip), extractChunkedCustomProp(zip, LAYOUT_PROPERTY), isSavedByLibreOffice(zip)]);
+  const { entries, ids } = heldComments(stored, inWord.keys(), marked.join(''), names?.keys() ?? [], isHeld => {
+    const { prints = {}, order } = (written ? readDocumentLayout(written) : undefined)?.comments ?? {};
+    return exportedCommentIds(inWord, Object.fromEntries(Object.entries(prints).filter(([paraId]) => !isHeld(paraId))), !renumbers, order);
   });
+  noteComments.set(zip, ids);
+  if (entries.length > 0) {
+    zip.file('word/comments.xml', withElementsOf(comments, commentsXml(entries)));
+    zip.file('word/commentsExtended.xml', withElementsOf(threads, commentsExtendedXml(entries)));
+  }
+  return zip;
 }
 
 /** The nodes of the part at `path`, whose text is `text` */
@@ -3379,10 +3380,14 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const prefixed = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
-  const named = bodyOrNotes && await isSavedByLibreOffice(zip)
-    ? await withoutLibreOffice(zip, path, prefixed) : prefixed;
+  if (bodyOrNotes && text.includes('<w:tbl') && (renamed || text.includes('<w:commentRangeStart'))) putCommentsInCells(prefixed);
+  const named = bodyOrNotes ? await asExportWrote(zip, path, prefixed) : prefixed;
+  if (bodyOrNotes && text.includes('_MdLate')) putBackLateMarks(named, await wasInLibreOffice(zip, new Set(Array.from(text.matchAll(/<w:rStyle w:val="([^"]*)"\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:(?:foot|end)noteRef(?:erence)?\b/g), ([, style]) => style))));
+  if (bodyOrNotes && /_Md(?:Late)?Comment/.test(text)) putBackComments(named, noteComments.get(zip) ?? new Map());
+  if (bodyOrNotes && text.includes('_MdNoteRef')) putBackReferences(named, path === 'word/endnotes.xml' ? 'w:endnoteReference' : 'w:footnoteReference');
   const crossRefMap = bodyOrNotes && text.includes('fldSimple') ? await extractFootnoteCrossRefMapping(zip) ?? undefined : undefined;
   const nodes = bodyOrNotes && text.includes('fldSimple') ? withComplexFields(named, instruction => isKnownField(instruction, crossRefMap)) : named;
+  if (bodyOrNotes && text.includes(':dateUtc=')) datesInUtc(nodes);
   // Only where credits are written: otherwise the name shows nowhere, and
   // clearing it on some revisions but not others, as when a tool renumbers
   // them, would keep their changes from joining as they did before
@@ -3392,6 +3397,18 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
   if (bodyOrNotes && text.includes('vanish')) joinHiddenComments(nodes);
   return renamed || text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
+}
+
+/** Gives each tracked change its UTC date, where Word wrote that beside its
+ *  own, its author's local time, though it ends in Z as UTC's does (see
+ *  commentDatesUtc) */
+function datesInUtc(nodes: XmlNode[]): void {
+  const pending = [nodes];
+  while (pending.length > 0) for (const node of pending.pop()!) {
+    const date = node[':@']?.['@_w16du:dateUtc'];
+    if (date && node[':@']?.['@_w:date'] && !isNaN(Date.parse(String(date)))) node[':@']['@_w:date'] = date;
+    for (const value of Object.values(node)) if (Array.isArray(value)) pending.push(value as XmlNode[]);
+  }
 }
 
 /** The nonempty hidden runs of a paragraph, with '' for anything that shows. */
@@ -8034,38 +8051,11 @@ function hyperlinkTarget(address: string | undefined, location: string): string 
   return address && location && !address.includes('#') ? address + '#' + location : address || undefined;
 }
 
-/** The switches of a HYPERLINK field that take the argument after them:
- *  its own \l, a location, \o, a tip, and \t, a frame, and the general
- *  switches every field may have, \* for a format, \# for a number's and \@
- *  for a date's. Its \m, \n and \h, and the general \!, take none. */
-const FIELD_SWITCHES_WITH_ARGUMENT = new Set(['l', 'o', 't', '*', '#', '@']);
-
 /** The target of a HYPERLINK field, from its instruction, as hyperlinkTarget
- *  gives one, or undefined for any other field. Its address is its first
- *  argument that no switch takes. A switch is a \ and the character after it,
- *  outside quotes, but for a \\, which is a backslash, as Word writes one in
- *  an argument, quoted or not, as `C:\\Docs` or `\\\\server`. In quotes, a \
- *  escapes the character after it, and out of them, a \ or a ". */
+ *  gives one, or undefined for any other field */
 function hyperlinkFieldTarget(instruction: string): string | undefined {
-  // Each argument, and whether it's quoted, and each switch
-  const tokens: Array<{ switchName: string } | { text: string; quoted: boolean }> = [...instruction.matchAll(/"((?:[^"\\]|\\.)*)"?|\\([^\s\\])|((?:[^\s"\\]|\\\\)(?:[^\s"\\]|\\[^\s])*\\?)/g)].map(match =>
-    match[2] !== undefined ? { switchName: match[2].toLowerCase() }
-      : match[1] !== undefined ? { text: match[1].replace(/\\(.)/g, '$1'), quoted: true }
-        : { text: (match[3] ?? '').replace(/\\([\\"])/g, '$1'), quoted: false });
-  const [name] = tokens;
-  if (!name || !('text' in name) || name.quoted || name.text.toUpperCase() !== 'HYPERLINK') return undefined;
-  let address: string | undefined;
-  let location = '';
-  for (let k = 1; k < tokens.length; k++) {
-    const token = tokens[k];
-    const argument = tokens[k + 1];
-    if ('text' in token) address ??= token.text;
-    else if (FIELD_SWITCHES_WITH_ARGUMENT.has(token.switchName) && argument && 'text' in argument) {
-      if (token.switchName === 'l') location = argument.text;
-      k++;
-    }
-  }
-  return hyperlinkTarget(address, location);
+  const link = hyperlinkField(instruction);
+  return link && hyperlinkTarget(link.address, link.location);
 }
 
 const FIELD_RUN_KEYS = new Set([':@', 'w:rPr', 'w:fldChar', 'w:instrText', 'w:delInstrText', 'w:lastRenderedPageBreak']);
@@ -11240,7 +11230,8 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
       // A tracked change of formatting holds what it was, which import
       // leaves out of any paragraph
       if (key === ':@' || key === '#text' || key === 'w:rPrChange' || key === 'w:pPrChange') continue;
-      if (NOT_IN_CAPTIONS.has(key)) return false;
+      // A link's field is read as a link
+      if (NOT_IN_CAPTIONS.has(key) && !(key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined)) return false;
       const children = asXmlNodes(node[key]);
       if (key === 'w:pStyle') {
         style = customCaption || getAttr(node, 'val') === 'Caption';
@@ -11361,12 +11352,13 @@ const edgeMarks = new WeakMap<ContentItem[], { edge?: 'in' | 'out'; alone?: Emph
  *  Word that joins another to it puts that one's after it, or of the first
  *  of another kind. One with text before it can be of a paragraph joined to
  *  one that had none (see layoutOfMark), but not one with an empty run
- *  before it, as LibreOffice writes an empty paragraph, or a note's number. */
+ *  before it, as LibreOffice writes an empty paragraph, a note's number or a
+ *  comment's reference. */
 function layoutMarkOf(paraChildren: XmlNode[], isMark = isLayoutMark): string | undefined {
   let hasText = false;
   for (const child of paraChildren) {
     if (child['w:bookmarkStart'] === undefined) {
-      hasText ||= asXmlNodes(child['w:r']).some(part => part['w:rPr'] === undefined && part['w:footnoteRef'] === undefined && part['w:endnoteRef'] === undefined) || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
+      hasText ||= asXmlNodes(child['w:r']).some(part => part['w:rPr'] === undefined && part['w:footnoteRef'] === undefined && part['w:endnoteRef'] === undefined && part['w:commentReference'] === undefined) || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
       continue;
     }
     const name = getAttr(child, 'name');
@@ -11588,7 +11580,7 @@ const beforeCaptionEnd = (markdown: string): string | undefined => {
 interface CaptionText { items: ContentItem[]; written: Map<string, ValueFieldPayload>; warnings: string[]; commentIds?: ReadonlyMap<string, string>; layout?: DocumentLayout; definitions?: Record<string, unknown> }
 
 /** What restoreWritten writes a paper's Markdown by */
-interface PaperForms { layout: DocumentLayout; savedByLibreOffice: boolean; folder: string | undefined }
+interface PaperForms { layout: DocumentLayout; isSaved: IsSavedAddress; folder: string | undefined }
 /** And what a caption alone is written by: how to read the citations in its
  *  text, and `inCaption`, the paper's layout without its blocks, but for the
  *  definitions of links the caption can use, and those as export reads them */
@@ -11598,7 +11590,7 @@ function captionText(caption: readonly ContentItem[], commentIds?: ReadonlyMap<s
   const text: CaptionText = { items: caption.map(item => ({ ...item })), written: new Map(), warnings: [], commentIds };
   resolveValueFields(text.items, text.warnings, text.written, undefined, paper?.layout);
   if (paper) {
-    restoreWritten(text.items, paper.layout, paper.savedByLibreOffice, paper.folder);
+    restoreWritten(text.items, paper.layout, paper.isSaved, paper.folder);
     text.items = text.items.flatMap(paper.citationsIn);
     Object.assign(text, paper.inCaption(text.items));
   }
@@ -12894,8 +12886,9 @@ function revisionOfAll([first, ...rest]: ReadonlyArray<RevisionInfo | undefined>
 const MATH_FENCE = '$'.repeat(2);
 
 /** What a display equation of a paragraph ends its line with: a closing
- *  fence, or the end of a LaTeX environment with none */
-const ENDS_EQUATION = /(?:\${2}|\\end\{[^{}]*\})$/;
+ *  fence, or the end of a LaTeX environment with none, maybe in a highlight
+ *  or a tracked change, and the comments that end there */
+const ENDS_EQUATION = /(?:\${2}|\\end\{[^{}]*\})(?:(?:(?:==\{[^{}]*\})?==|\+\+|--)\})?(?:\{\/[^{}]*\})*$/;
 /** Equations' LaTeX, as one's: a command ends before a letter, a script or a
  *  prime is on nothing, as it was, and a number before a space is no price.
  *  Some can be between the characters checkedFields finds them by. */
@@ -12933,12 +12926,16 @@ const startsEnvironment = (line: string): boolean => /^[ \t>]*(?:(?:[-+*]|\d{1,9
 
 const displayMathMarkdown = (latex: string): string => latex.startsWith(AS_WRITTEN) ? displayMathBlock(latex) : MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE;
 
-/** The LaTeX import reads in an equation's OMML, `xml`, as export writes it */
-function latexOfMathXml(xml: string, display: boolean): string {
+/** The LaTeX import reads in an equation's OMML, `xml`, as export writes it,
+ *  and the kind of tracked change all of it is in, if any, as import reads
+ *  one that holds a structure (see normalizeTrackedMath) */
+function equationOfMathXml(xml: string, display: boolean): { latex: string; change?: RevisionInfo['type'] } {
   const [root] = normalizeTrackedMath(asXmlNodes(xmlParser(parserOptions).parse(xml)));
-  const math = display ? asXmlNodes(root['m:oMathPara']).find(child => child['m:oMath'] !== undefined)! : root;
+  const change = root['w:ins'] ? 'addition' : root['w:del'] ? 'deletion' : undefined;
+  const own = change ? asXmlNodes(root['w:ins'] ?? root['w:del'])[0] : root;
+  const math = display ? asXmlNodes(own['m:oMathPara']).find(child => child['m:oMath'] !== undefined)! : own;
   const children = asXmlNodes(math['m:oMath']);
-  return display ? ommlToLatex(children, true) : apartFromCurrency(ommlToLatex(children), children);
+  return { latex: display ? ommlToLatex(children, true) : apartFromCurrency(ommlToLatex(children), children), change };
 }
 
 /** What an equation is marked with, as the paper writes it: a display one
@@ -12966,33 +12963,46 @@ function keepUnderlinedLines(content: ContentItem[], layouts: DocumentLayout): v
   }
 }
 
-/** What an equation with tracked changes in it is marked with, where the
- *  paper has it as `written` and import would write it otherwise: the two,
- *  without the changes' credits, or undefined where they're the same */
-export function trackedEquationMark(written: string, xml: string, display: boolean): string | undefined {
-  const latex = withoutRevisionHeaders(() => latexOfMathXml(xml, display)).replace(REVISION_MARKS_RE, '');
-  return latex === written || written.includes('{@') ? undefined : AS_WRITTEN + JSON.stringify([written, latex]);
+/** What an equation with tracked changes in it is marked with: what the paper
+ *  has in its `fence`, `source`, what import would write there otherwise,
+ *  without the changes' credits, or '' where it's the same or the paper
+ *  credits a change in it (`isCredited`), as import does, the fence, as $, $$
+ *  or nothing, and the change that import would write around it */
+export function trackedEquationMark(source: string, fence: string, xml: string, display: boolean, isCredited: boolean): string {
+  const { latex: imported, change } = withoutRevisionHeaders(() => equationOfMathXml(xml, display)), latex = imported.replace(REVISION_MARKS_RE, '');
+  const isSame = isCredited || fence !== '' && source === (display ? `\n${latex}\n` : latex);
+  return AS_WRITTEN + JSON.stringify([source, isSame ? '' : latex, fence, ...change && !isSame ? [change] : []]);
+}
+type TrackedForm = [written: string, imported: string, change?: string];
+/** What such a mark says, with how the paper writes the equation as
+ *  equationMark has it. One with no fence in it, as export wrote before,
+ *  doesn't say whether the paper displays it, so that's `isDisplayed`, or
+ *  not known. */
+function trackedForm(mark: string, isDisplayed?: boolean): TrackedForm | undefined {
+  const [source, imported, fence, change] = (mark.startsWith(AS_WRITTEN) ? partsOf<[string, string, string?, string?]>(mark.slice(1), 'ss?ss') : undefined) ?? [];
+  const display = fence === undefined ? isDisplayed : fence !== '$';
+  return source === undefined || imported === undefined || display === undefined ? undefined : [equationMark(source, display, fence === ''), imported, change];
 }
 
 /** Gives each item in `content` that has a mark of how the paper writes it
  *  (see DocumentLayout.written) that form, where it still reads as what
- *  Word has, or LibreOffice where it saved the file */
-function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, savedByLibreOffice: boolean, folder: string | undefined, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
+ *  Word has, or as the program that saved the file writes it */
+function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, isSaved: IsSavedAddress, folder: string | undefined, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
   // The items that take the place of one, put in at the end, all at once
   const apart = new Map<ContentItem, ContentItem[]>();
   for (const [k, item] of content.entries()) {
-    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, savedByLibreOffice, folder, read, labels);
+    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, isSaved, folder, read, labels);
     if ('href' in item && item.href?.includes(AS_WRITTEN)) {
       const address = addressOf(item.href);
       const [tail, target, label] = partsOf<[string, string, string?]>(writtenOfMark(item.href.slice(address.length + 1), layouts), 'ss?s') ?? [];
-      item.href = target !== undefined && (address === target || savedByLibreOffice && isSavedAddress(address, target, folder)) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
+      item.href = target !== undefined && isSaved(address, target, folder) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
     }
     if (item.type === 'image') {
       item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), WRITTEN_IMAGE);
     }
     if (item.type !== 'math' && item.type !== 'citation' && item.type !== 'text') continue;
-    const written = writtenOfMark(item.writtenMark, layouts);
-    if (written === undefined || written.startsWith(AS_WRITTEN) && item.type !== 'math') continue;
+    const mark = writtenOfMark(item.writtenMark, layouts), tracked = trackedForm(mark ?? '', item.type === 'math' && item.display), written = tracked ? tracked[0] : mark;
+    if (written === undefined || written.startsWith(AS_WRITTEN) || tracked && item.type !== 'math') continue;
     if (item.type !== 'math') {
       const parts = partsOf<[string, string, string?]>(written, 'ss?s');
       if (!parts) continue;
@@ -13012,19 +13022,27 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       }
       continue;
     }
-    if (written.startsWith(AS_WRITTEN)) {
-      const [source, imported] = partsOf<[string, string]>(written.slice(1), 'ss') ?? [];
-      if (item.latex.replace(REVISION_MARKS_RE, '') === imported) item.latex = item.display ? AS_WRITTEN + MATH_FENCE + source! + MATH_FENCE : source!;
-      continue;
-    }
     const { latex: source, display: isDisplayed } = equationOfMark(written);
     // An export before the mark said which an environment is doesn't
     const display = written.startsWith('\\begin{') ? item.display : isDisplayed;
+    // Nor can Markdown have one alone in a link, as someone made of it
+    if (written.startsWith('\\begin{') && !item.display && item.href) continue;
     // Nothing to restore, as import writes it so
     if (display !== item.display || (display ? displayMathBlock(item.latex) === written : item.latex === source)) continue;
-    let latex = read.get(written);
-    if (latex === undefined) read.set(written, latex = latexOfMathXml(generateMathXml(source, display), display));
-    if (latex === item.latex && item.latex) item.latex = display ? AS_WRITTEN + written : source;
+    let latex = tracked ? tracked[1] : read.get(written);
+    if (latex === undefined && !tracked) read.set(written, latex = equationOfMathXml(generateMathXml(source, display), display).latex);
+    // With the marks of changes no one is credited with, which the paper's are
+    const change = tracked?.[2], own = tracked ? item.latex.replaceAll(markedRevisionHeader(undefined, true), '') : item.latex;
+    if (latex === own && own && (!change || item.revision?.type === change && !revisionHeader(item.revision))) {
+      item.latex = display ? AS_WRITTEN + written : source;
+      // Which the paper has in it
+      if (change) delete item.revision;
+    }
+    // One someone edited stays on one line where the paper has it so
+    else if (display && written.startsWith(MATH_FENCE) && !written.includes('\n')) {
+      const line = equationOnLine(item.latex);
+      if (line) item.latex = AS_WRITTEN + line;
+    }
   }
   if (apart.size > 0) for (const item of content.splice(0)) pushAll(content, apart.get(item) ?? [item]);
 }
@@ -13077,7 +13095,11 @@ function headingEquationMarkdown(item: ContentItem): string | undefined {
   const latex = item.latex;
   // As the paper has it, on the line
   if (latex.startsWith(AS_WRITTEN + MATH_FENCE) && !latex.includes('\n')) return latex.slice(1);
-  if (latex.startsWith(AS_WRITTEN)) return headingEquationMarkdown({ ...item, latex: latexInFences(latex).replace(/\s*\n\s*/g, ' ') });
+  return equationOnLine(latex.startsWith(AS_WRITTEN) ? latexInFences(latex).replace(/\s*\n\s*/g, ' ') : latex);
+}
+/** Display math of `latex` on one line, where that holds it (see
+ *  headingEquationMarkdown) */
+function equationOnLine(latex: string): string | undefined {
   if (!latex || latex !== latex.trim() || /[\r\n$]/.test(latex) || /(?:^|[^\\])(?:\\\\)*%/.test(latex)) return undefined;
   const markdown = MATH_FENCE + latex + MATH_FENCE;
   const match = findDollarMathAt(markdown, 0, DOCX_DOLLAR_MATH_OPTIONS);
@@ -13129,18 +13151,23 @@ function goesOnFromEquation(next: ContentItem | undefined): boolean {
     || next.type === 'footnote_ref' || next.type === 'image' || (next.type === 'math' && !next.display));
 }
 
-/** Display math of `latex`, in a span of `rev` where it has one (see
- *  wrapWithRevision), its lines as written there (see displayMathBlock) */
-function revisedDisplayMathBlock(latex: string, rev?: RevisionInfo, highlight?: string): string {
-  const block = displayMathBlock(latex, true);
-  // A highlight, in a span whose lines export reads as one, as a revision's,
-  // and a color but the default after it, as {==...=={red}==}; but not with
-  // a revision, or around a span of the equation's own or a ==} that would
-  // end it, or of a color around an == that would end its ==...==
-  if (highlight && !rev && !block.includes('==}') && (highlight === 'yellow' || !block.includes('==')) && criticPayloadRanges(block).length === 0) {
-    return '{==' + (highlight === 'yellow' ? block : '==' + block + '=={' + highlight + '}') + '==}';
+/** Display math's `markdown` in a span of its revision, where it has one (see
+ *  wrapWithRevision), or in its highlight, in a span whose lines export
+ *  reads as one, as a revision's, and a color but the default after it, as
+ *  {==...=={red}==}; but not with a revision, or around a span of the
+ *  equation's own or a ==} that would end it, or of a color around an ==
+ *  that would end its ==...== */
+function revisedMath(markdown: string, { revision, highlight }: { revision?: RevisionInfo; highlight?: string }): string {
+  if (highlight && !revision && !markdown.includes('==}') && (highlight === 'yellow' || !markdown.includes('==')) && criticPayloadRanges(markdown).length === 0) {
+    return '{==' + (highlight === 'yellow' ? markdown : '==' + markdown + '=={' + highlight + '}') + '==}';
   }
-  const revised = wrapWithRevision(block, rev);
+  return wrapWithRevision(markdown, revision);
+}
+
+/** Display math of `latex` as revisedMath has it, its lines as written in
+ *  its span, if any (see displayMathBlock) */
+function revisedDisplayMathBlock(latex: string, revision?: RevisionInfo, highlight?: string): string {
+  const block = displayMathBlock(latex, true), revised = revisedMath(block, { revision, highlight });
   return revised !== block ? revised : displayMathBlock(latex);
 }
 
@@ -14707,6 +14734,10 @@ export function globallyOverlappingComments(items: ContentItem[]): Set<string> {
  *  after it, which export reads as a comment and its reply. Not in a code
  *  block, which holds no ID markers.
  *
+ *  Right after a display equation's highlight, export would read
+ *  {==...==}{>>c<<} as a comment on the equation. And one on a display
+ *  equation in a table's cell has no other form.
+ *
  *  Nor where export reads ID markers as text, where they stay inline as
  *  before: in the cells of a table that can't hold a range, by its index
  *  from `firstIndex` among those buildMarkdown renders (`takesNoRanges`,
@@ -14755,12 +14786,14 @@ function pointsTakingIdSyntax(items: ContentItem[], takesNoRanges: (table: Table
         if (!(item.type === 'text' && item.commentIds.size === 0 && /^[ \t]*$/.test(item.text))) atStart = false;
       }
       if (item.type === 'text' && item.text === '' && !item.revision && item.commentIds.size === 0) continue;
-      const ranged = before && 'commentIds' in before && before.type !== 'html_comment' && !(before.type === 'math' && before.display)
+      const equation = before?.type === 'math' && before.display ? before : undefined;
+      const ranged = before && 'commentIds' in before && before.type !== 'html_comment' && !equation
         && !(before.type === 'text' && before.text === '') && holdsCommentMarkers(before, inCodeBlock, inTable) ? before.commentIds : undefined;
       if (!noRanges && !block && item.type === 'text' && isCommentPoint(item)
-        && (ranged?.size && ![...item.commentIds].some(id => ranged.has(id)) || !inCodeBlock && [...item.commentIds].some(repliesFollow))) {
+        && (ranged?.size && ![...item.commentIds].some(id => ranged.has(id)) || !inCodeBlock && [...item.commentIds].some(repliesFollow) || equation?.highlight)) {
         pushAll(points, item.commentIds);
       }
+      if (!noRanges && !block && inTable && item.type === 'math' && item.display) pushAll(points, item.commentIds);
       before = item;
     }
   };
@@ -15657,7 +15690,7 @@ function renderInlineRange(
       // formatting. If so, the caller (text rendering below) already handled it
       // as part of a formatting group. If not, emit standalone.
       const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || displayMathMarkdown(item.latex) : inlineMathMarkdown(item.latex);
-      if (item.display) out += wrapWithRevision(mathText, item.revision);
+      if (item.display) out += revisedMath(mathText, item);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
         if (!item.revision) mathEnd = out.length;
@@ -16188,7 +16221,7 @@ function renderInlineRangeWithIds(
       }
 
       const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || displayMathMarkdown(item.latex) : inlineMathMarkdown(item.latex);
-      if (item.display) out += wrapWithRevision(mathText, item.revision);
+      if (item.display) out += revisedMath(mathText, item);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
         if (!item.revision) mathEnd = out.length;
@@ -16427,7 +16460,7 @@ function renderHtmlCellParagraph(items: ContentItem[], noteLabels?: Map<string, 
   const closeTo = (depth: number) => {
     while (open.length > depth) html += '</' + /^<(\w+)/.exec(open.pop()!)![1] + '>';
   };
-  const linkTag = (href: string) => '<a href="' + escapeHtmlAttr(href) + '">';
+  const linkTag = (href: string) => '<a href="' + escapeHtmlAttr(addressOf(href)) + '">';
   // How many of the tags open a piece of `tags`, in the hyperlink `link`
   // where they start with an <a>, keeps
   const kept = (tags: string[], link: number | undefined) => {
@@ -21484,21 +21517,17 @@ function buildMarkdownOnce(
   /** A display equation's block with the ID markers of the comments over
    *  it, which open before its fences, unless open from the text before,
    *  and close after them, unless the range goes on; and the bodies of
-   *  those that close. The item after it in its paragraph is `next`. */
-  function displayMathWithComments(item: ContentItem & { type: 'math' }, next: ContentItem | undefined): { block: string; bodies: string[] } {
+   *  those that close. */
+  function displayMathWithComments(item: ContentItem & { type: 'math' }): { block: string; bodies: string[] } {
     const over = [...(item.commentIds ?? [])];
     const open = renderOpts.openIdComments;
     // Those open from the text before in the order they opened, which those
     // that end together end in (see enterComments in renderInlineRangeWithIds)
     const ids = [...open].filter(id => over.includes(id)).concat(over.filter(id => !open.has(id)).sort(byNumber));
-    // A highlight where no comment is over it or starts right after it, as
-    // a point comment does, as export reads {==...==}{>>...<<} as a comment
-    // alone. In a paragraph's text too, where export keeps the span of the
-    // equation alone in the paragraph (see splitCriticDisplayMathParagraphs).
-    // Right after it is in its paragraph, from the closing fence; not an
-    // equation's, on a line of its own, nor a block's after it
-    const commentAfter = !!item.inParagraph && !!next && goesOnFromEquation(next) && 'commentIds' in next && !!next.commentIds?.size;
-    const block = revisedDisplayMathBlock(item.latex, item.revision, ids.length === 0 && !commentAfter ? item.highlight : undefined);
+    // Its highlight in the markers, as {#1}{==...==}{/1}. In a paragraph's
+    // text too, where export keeps the span of the equation alone in the
+    // paragraph (see splitCriticDisplayMathParagraphs)
+    const block = revisedDisplayMathBlock(item.latex, item.revision, item.highlight);
     const remap = (id: string) => commentIdRemap.get(id) ?? id;
     let before = '';
     let after = '';
@@ -23184,7 +23213,7 @@ function buildMarkdownOnce(
       const textFollows = goesOnFromEquation(mergedContent[i + 1]);
       // An equation right after it in its paragraph goes on in it too
       const equationNext = equationFollows(item, mergedContent[i + 1]);
-      const commented = displayMathWithComments(item, mergedContent[i + 1]);
+      const commented = displayMathWithComments(item);
       const bodiesLater = textFollows || paperKnown && equationNext;
       if (bodiesLater) pushAll(pendingEquationBodies, commented.bodies);
       else spliceAll(commented.bodies, 0, 0, pendingEquationBodies.splice(0));
@@ -24058,7 +24087,7 @@ function buildMarkdownOnce(
             pushInline(inlinePart(part, !!item.inParagraph));
             pushAll(paragraphBodies, part.deferredComments);
           }
-          const commented = displayMathWithComments(item, bodyMerged[bi + 1]);
+          const commented = displayMathWithComments(item);
           if (item.inParagraph && paragraphPart !== undefined) {
             // In place of the space export wrote for the line's end, or after
             // the line end of a line break that ends the text
@@ -26122,7 +26151,7 @@ async function convertDocxWith(
   format: CitationKeyFormat,
   options: ConvertDocxOptions | undefined,
 ): Promise<ConvertResult> {
-  const zip = await loadZip(data);
+  const zip = await withNoteComments(await loadZip(data));
   const layoutJson = await extractChunkedCustomProp(zip, LAYOUT_PROPERTY);
   const paperLayout = layoutJson ? readDocumentLayout(layoutJson) : undefined;
   if (paperLayout?.credits) writeRevisionHeaders();
@@ -26294,7 +26323,7 @@ async function convertDocxWith(
   const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
   const { numberingDefs, numberingStartOverrides, relationshipMap: docRels, replyIds, commentBodies, imageFiles, styleLayouts, footnoteCrossRefMap } = contentOptions;
 
-  const savedByLibreOffice = await isSavedByLibreOffice(zip);
+  const app = await readZipText(zip, 'docProps/app.xml'), savedByLibreOffice = isLibreOffice(app);
   // The IDs the comments' paragraphs had as exported, as LibreOffice gives
   // them others, or none, and Word may number the comments again
   const prints = paperLayout?.comments?.prints, exportedIds = prints && exportedCommentIds(comments, prints, !savedByLibreOffice, paperLayout?.comments?.order);
@@ -26361,7 +26390,11 @@ async function convertDocxWith(
       if (comment) comment.ended = ended;
     }
   };
+  const footnoteParts = await extractFootnotes(zip, fnContext);
+  const endnoteParts = await extractEndnotes(zip, enContext);
   noteCommentEnds();
+  // Which of the links' addresses are the paper's, in the captions as in the rest
+  const isSaved = savedAddressesOf(app, [docContent, ...[...footnoteParts.notes.values(), ...endnoteParts.notes.values()].map(note => note.content)], paperLayout);
   const captionsRead = captionParagraphs
     ? readCaptions(docContent, captionParagraphs, await seqFieldCountsOf(zip), await extractIdMappingFromCustomXml(zip, 'MANUSCRIPT_CAPTION_LABELS_') ?? undefined, imageFormatMapping,
       new Set([...embedDirectiveMapping?.keys() ?? []].map(Number)), {
@@ -26374,7 +26407,7 @@ async function convertDocxWith(
       }, {
         figure: storedSettings?.crossref?.figTitle ?? DEFAULT_CAPTION_OPTIONS.figTitle,
         table: storedSettings?.crossref?.tblTitle ?? DEFAULT_CAPTION_OPTIONS.tblTitle,
-      }, commentIdMapping ?? new Map(), paperLayout && { layout: paperLayout, savedByLibreOffice, folder: options?.folder }, docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
+      }, commentIdMapping ?? new Map(), paperLayout && { layout: paperLayout, isSaved, folder: options?.folder }, docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
         // The tables in a style block at the top level, as the blocks will be
         // written, after the body's structure is read, with `removed` out,
         // of copies of the items, which those steps change
@@ -26403,9 +26436,6 @@ async function convertDocxWith(
   // The notes the document references, in its order, which are the ones it
   // shows; their images take names after its own, footnotes' first
   const refOrder = noteReferences(docContent);
-  const footnoteParts = await extractFootnotes(zip, fnContext);
-  const endnoteParts = await extractEndnotes(zip, enContext);
-  noteCommentEnds();
   const footnotes = footnoteParts.notes;
   const endnotes = endnoteParts.notes;
   // The notes the document shows, which have images: those it references,
@@ -26575,6 +26605,11 @@ async function convertDocxWith(
   // The first, where someone moved another's text into it
   const noteLabels = new Map([...exportedNotes.byId].reverse().map(([id, key]) => [key, labelOf(id)]));
   for (const { noteKind, noteId } of [...refOrder, ...[...footnotes.values(), ...endnotes.values()].flatMap(note => noteReferences(note.content))]) {
+    const held = heldNoteOf(noteId);
+    if (held !== undefined) {
+      noteLabels.set(noteKind + ':' + noteId, held);
+      assignedLabels.set(noteKind + ':' + noteId, held);
+    }
     if (noteId.startsWith(DELETED)) {
       const key = noteKind + ':' + noteId, label = labelOf(noteId.slice(DELETED.length));
       if (!/^[a-zA-Z0-9_-]+$/.test(label)) continue;
@@ -26583,6 +26618,8 @@ async function convertDocxWith(
     }
   }
   for (const label of noteLabels.values()) reservedLabels.add(label);
+  // Nor that of one Word doesn't have, as nothing in the text refers to it
+  for (const label of layout ? heldNoteLabels(layout) : []) reservedLabels.add(label);
   const addNote = (ref: NoteReference, reached: boolean) => {
     const key = ref.noteKind + ':' + ref.noteId;
     if (assignedLabels.has(key)) return;
@@ -26737,7 +26774,7 @@ async function convertDocxWith(
   oneCommentEach(docContent);
   for (const note of notesMap.values()) oneCommentEach(note.body, 'note');
   let htmlValues = 0;
-  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout, savedByLibreOffice, options?.folder);
+  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout, isSaved, options?.folder);
   if (layout) keepUnderlinedLines(docContent, layout);
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();

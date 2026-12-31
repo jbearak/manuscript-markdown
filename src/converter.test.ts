@@ -1409,7 +1409,9 @@ describe('Ordered list numbering', () => {
     const { docx } = await convertMdToDocx('0. a\n1. b');
     const numbering = await (await JSZip.loadAsync(docx)).file('word/numbering.xml')!.async('string');
     const [numId] = numIdsOf(await documentXml(docx));
-    expect(numbering).toMatch(new RegExp('<w:num w:numId="' + numId + '"[^>]*>[^]*?<w:lvlOverride w:ilvl="0"><w:startOverride w:val="0"/>'));
+    // Not in a w:startOverride, whose 0 Word loses when it saves the file
+    const [, abstractNumId] = new RegExp('<w:num w:numId="' + numId + '"[^>]*><w:abstractNumId w:val="(\\d+)"/></w:num>').exec(numbering)!;
+    expect(numbering).toMatch(new RegExp('<w:abstractNum w:abstractNumId="' + abstractNumId + '"[^>]*>[^]*?<w:lvl w:ilvl="0"[^>]*><w:start w:val="0"/>'));
   });
 
   test('gives no warning for the comment between two sublists', async () => {
@@ -12370,7 +12372,7 @@ describe('HTML table cells', () => {
     expect(strip((await convertDocx(docx)).markdown)).toBe(markdown);
     // Word repeats only leading header rows, but keeps a later one's tblHeader
     expect(exported.split('<w:tr>').slice(1).map(row => row.includes('<w:tblHeader/>'))).toEqual([false, true, false]);
-    expect(exported).not.toContain('w:firstRow');
+    expect(exported).not.toContain('w:firstRow="1"');
   });
 
   test.each([
