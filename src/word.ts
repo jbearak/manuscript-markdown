@@ -363,23 +363,30 @@ const USUAL: Record<string, string> = { 'm:type': 'bar', 'm:begChr': '(', 'm:end
 const START = '\x01', END = '\x02';
 /** What an equation holds, as the same text for two that differ only in how
  *  Word writes one. `isBold` is whether its paragraph's style is, which Word
- *  has an equation in it take. */
-function shapeOf(nodes: XmlNode[], isBold: boolean): string {
+ *  has an equation in it take. `isPadded` is whether spaces alone in a run
+ *  that doesn't say to keep them count, which Word for the web leaves out. */
+function shapeOf(nodes: XmlNode[], isBold: boolean, isPadded: boolean): string {
   const out: string[] = [];
   let style: string | undefined;
   for (const node of nodes) {
     const name = kindOf(node), held = asXmlNodes(node[name]);
-    if (isChange(node) && held.length > 0) { out.push(shapeOf(held, isBold)); continue; }
+    if (isChange(node) && held.length > 0) { out.push(shapeOf(held, isBold, isPadded)); continue; }
     if (name === 'm:r') {
       const inner = held.flatMap(child => isChange(child) ? asXmlNodes(child[kindOf(child)]) : [child]);
       const own = asXmlNodes(childOf(inner, 'm:rPr')?.['m:rPr']).map(child => {
         const value = attributeOf(child, 'm:val');
         return kindOf(child) + '=' + (isBold && kindOf(child) === 'm:sty' ? { bi: 'i', b: 'p' }[value] ?? value : value);
       }).filter(text => text !== 'm:sty=i').sort().join();
+      const text = inner.map(child => {
+        if (child['m:t'] === undefined) return ['m:rPr', 'w:rPr', 'w:lastRenderedPageBreak'].includes(kindOf(child)) ? '' : kindOf(child);
+        const words = asXmlNodes(child['m:t']).map(text => String(text['#text'] ?? '')).join('').replace(/\n/g, ' ');
+        return isPadded || attributeOf(child, 'xml:space') === 'preserve' || /[^ \t\r]/.test(words) ? words : '';
+      }).join('');
+      if (!text && !isPadded) continue;
       // Runs in one style are one, as Word joins them
       if (own !== style) out.push(START + own + '\x03');
       style = own;
-      out.push(inner.map(child => child['m:t'] !== undefined ? asXmlNodes(child['m:t']).map(text => String(text['#text'] ?? '')).join('').replace(/\n/g, ' ') : ['m:rPr', 'w:rPr', 'w:lastRenderedPageBreak'].includes(kindOf(child)) ? '' : kindOf(child)).join(''));
+      out.push(text);
       continue;
     }
     style = undefined;
@@ -390,7 +397,7 @@ function shapeOf(nodes: XmlNode[], isBold: boolean): string {
       if (value !== USUAL[name] && name.startsWith('m:')) out.push(START + name + '=' + value + END);
       continue;
     }
-    const inner = shapeOf(held, isBold);
+    const inner = shapeOf(held, isBold, isPadded);
     if (inner || !/Pr$|^m:mcs?$/.test(name)) out.push(START + name + inner + END);
   }
   return out.join('');
@@ -497,7 +504,7 @@ function restoreEquations(paragraph: XmlNode[], exported: ExportedEquation, isBo
         if (!own) continue;
         const equationIn = (equation: XmlNode): XmlNode[] => equation['m:oMath'] !== undefined ? [equation] : asXmlNodes(equation['m:oMathPara']).filter(child => child['m:oMath'] !== undefined);
         const isInLine = node['m:oMath'] !== undefined && own['m:oMath'] === undefined && (highlight === null || linked.has(node));
-        if (isInLine || highlight === null || holdsChange([own]) || shapeOf(equationIn(node), isBold) !== shapeOf(equationIn(own), isBold)) {
+        if (isInLine || highlight === null || holdsChange([own]) || ![true, false].some(isPadded => shapeOf(equationIn(node), isBold, isPadded) === shapeOf(equationIn(own), isBold, isPadded))) {
           if (isBold && !holdsBold([own])) takeBoldOff([node]);
           // With nothing else in what displays it, as another, tracked, is
           const [equation, ...more] = asXmlNodes(node['m:oMathPara']).filter(child => !kindOf(child).endsWith('Pr') && !isBookmark(child));

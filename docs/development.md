@@ -92,6 +92,8 @@ bun scripts/word-edits.ts /tmp/edits --papers 90 --seed 1
 bun scripts/word-edits.ts /tmp/edits --again
 ```
 
+Word for the web writes files otherwise than Word on a computer does, and no script runs it. Upload the files to OneDrive, type a letter in each there and delete it, and download them for `--from`. It can take a minute after it says it saved for the download to have the change.
+
 Run either script twice for what a second save changes, as each program reads its own files otherwise than export's. They rename a file the program can't open or save to end in `.failed`, and `--from` then says that the paper's Word file is missing.
 
 `src/libreoffice.ts` undoes what LibreOffice changes before import reads the file, and `src/word.ts` what Word does. `src/libreoffice.test.ts` and `src/word.test.ts` import a paper each saved.
