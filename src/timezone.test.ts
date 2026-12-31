@@ -134,7 +134,7 @@ describe('a comment whose name ends in brackets', () => {
   };
 
   // Word makes 1900 of a date that isn't one, so what they hold would be lost
-  test.each(['Kim Lee (CDC)', 'Kim Lee (yesterday)', 'Kim Lee ( )'])('keeps them in the name where they are no date: %s', async name => {
+  test.each(['Kim Lee (CDC)', 'Kim Lee (yesterday)', 'Kim Lee ( )', 'Kim Lee (2024-01-15T10:30+99:00)'])('keeps them in the name where they are no date: %s', async name => {
     expect(await comments(name)).toEqual([[name, undefined], [name, undefined]]);
   });
 

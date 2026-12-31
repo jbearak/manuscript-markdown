@@ -455,10 +455,10 @@ function parseCommentContent(content: string): { author?: string; date?: string;
       // Earlier parenthesized groups belong to the name.
       const afterGroup = header.lastIndexOf(')', header.length - 2) + 1;
       const open = header.endsWith(')') ? header.indexOf('(', afterGroup) : -1;
-      const date = open > 0 ? header.slice(open + 1, -1).trim() : '';
+      const date = open > 0 ? header.slice(open + 1, -1).trim() : '', utc = normalizeToUtcIso(date);
       // A last one that isn't a date does too, as in `@Kim (CDC)`, as Word
       // makes 1900 of a date that isn't one
-      if (/^\d{4}-\d\d-\d\dT/.test(normalizeToUtcIso(date))) return { author: header.slice(0, open).trimEnd(), date, text };
+      if (/^\d{4}-\d\d-\d\dT/.test(utc) && !isNaN(Date.parse(utc))) return { author: header.slice(0, open).trimEnd(), date, text };
       return { author: header, text };
     }
   }
