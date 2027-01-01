@@ -22,8 +22,10 @@ export interface PdfResult {
 
 /** The PDF of `docx`, laid out as Word lays it out. Of a .docx made for a
  *  PDF, give the `latePictures` made with it: without them, a diagram whose
- *  SVG the PDF can't draw whole is drawn in part, with a warning. */
-export async function convertDocxToPdf(docx: Uint8Array, latePictures?: MdToDocxResult['latePictures']): Promise<PdfResult> {
+ *  SVG the PDF can't draw whole is drawn in part, with a warning. With
+ *  `acceptChanges`, it shows the paper with its tracked changes accepted:
+ *  make the .docx with it too, for its notes (see MdToDocxOptions). */
+export async function convertDocxToPdf(docx: Uint8Array, latePictures?: MdToDocxResult['latePictures'], acceptChanges = false): Promise<PdfResult> {
   useNativeDeflate();
-  return renderPdf(await readDocx(docx, latePictures));
+  return renderPdf(await readDocx(docx, latePictures, acceptChanges));
 }

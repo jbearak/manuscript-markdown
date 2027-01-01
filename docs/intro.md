@@ -232,11 +232,13 @@ Three ways:
 
 If a `.docx` with the same name already exists, you choose whether to replace it or save under a new name. Replacing it keeps neither its text nor its styles; see [Sending a Word Document](#sending-a-word-document).
 
-**Export to Word with Template** lets you pick any `.docx` file to take the styles, page setup, headers and footers from, including the one you're replacing.
+**More Export Options → Export to Word with Template** lets you pick any `.docx` file to take the styles, page setup, headers and footers from, including the one you're replacing.
 
-**Export to PDF**, in the same menus, writes a `.pdf` of the document **Export to Word** would write, laid out as Word would lay it out, so it has about as many pages. **Export to PDF with Template** asks for a template first. See [Export to PDF](converter.md#export-to-pdf).
+**Export to PDF**, in the same menus, writes a `.pdf` of the document **Export to Word** would write, laid out as Word would lay it out, so it has about as many pages. **More Export Options → Export to PDF with Template** asks for a template first. See [Export to PDF](converter.md#export-to-pdf).
 
 **Export to HTML** writes the paper as one web page, without comments, to share with readers. See [Export to HTML](converter.md#export-to-html).
+
+A PDF or web page shows tracked changes in color. For a clean copy, choose **More Export Options → Export to PDF with Changes Accepted** or **Export to HTML with Changes Accepted**. See [Export with changes accepted](converter.md#export-with-changes-accepted).
 
 #### Exporting to Markdown (DOCX to Markdown)
 

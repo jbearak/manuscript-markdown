@@ -34,7 +34,7 @@ import { ommlToMathml } from './html/mathml';
 import { getImageContentType } from './image-utils';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { titlePieces } from './md-to-docx';
-import { generateMathXml, generateTrackedMathXml, trackedEquationLatex } from './md-to-docx-citations';
+import { equationViewLatex, generateMathXml, generateTrackedMathXml, trackedEquationLatex } from './md-to-docx-citations';
 import { TABLE_FONT_RE, TABLE_FONT_SIZE_RE, isTrackedMathPart, parseMarkdownImageDimension } from './md-to-docx-parse';
 import { mermaidRenderer } from './mermaid/load';
 import { normalizeNewlines } from './newlines';
@@ -54,6 +54,9 @@ export interface HtmlExportOptions {
   colors?: ColorScheme;
   embedResolver?: EmbedResolver;
   maxDtaFileSize?: number;
+  /** Whether the page shows the paper with its tracked changes accepted, as
+   *  the preview with no markup does, and not each change as marked */
+  acceptChanges?: boolean;
 }
 
 /** The bytes of all the images in a page, each time it shows one, as each
@@ -327,15 +330,15 @@ function mathRule(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
-function equationHtml(token: Token): string {
+function equationHtml(token: Token, acceptChanges = false): string {
   const display = !!token.meta?.display;
   const latex = restoreCriticLineBreaks(token.meta?.manuscriptMathSource ?? token.content);
   if (!latex.trim()) return '';
   // Its unsupported commands are in Word export's warnings, which HTML's hold.
   // A comment in display math splits nothing in Word, which has it as LaTeX.
   const parts = splitCriticMarkupInMath(latex)?.filter(part => part.type !== 'comment');
-  const omml = parts
-    ? generateTrackedMathXml(parts, (element, content) => '<' + element + '>' + content + '</' + element + '>', undefined, display)
+  const omml = parts && acceptChanges ? generateMathXml(equationViewLatex(parts, true), display)
+    : parts ? generateTrackedMathXml(parts, (element, content) => '<' + element + '>' + content + '</' + element + '>', undefined, display)
     : generateMathXml(latex, display);
   const math = ommlToMathml(omml, display);
   return display ? '<span class="equation">' + math + '</span>' : math;
@@ -501,7 +504,9 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
     popups: false,
     readBibliography: () => options.bibtex === undefined ? undefined : { path: 'references.bib', text: options.bibtex },
     entries: options.entries,
+    acceptChanges: options.acceptChanges,
   };
+  if (options.acceptChanges) md.manuscriptPreviewMarkup = 'none';
   md.manuscriptDiagrams = (source, font) => {
     const result = mermaidRenderer().renderMermaid(source, font);
     return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
@@ -515,7 +520,7 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
   md.core.ruler.push('html_page', pageRule);
 
   const { rules } = md.renderer;
-  rules.math_inline = (tokens, idx) => equationHtml(tokens[idx]);
+  rules.math_inline = (tokens, idx) => equationHtml(tokens[idx], options.acceptChanges);
   const imageHtml = rules.image!;
   rules.image = (tokens, idx, ...rest) => {
     const source = images.source(tokens[idx].attrGet('src') ?? '');
@@ -561,6 +566,9 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
   return md;
 }
 
+/** A title line's text with its changes accepted */
+const acceptedTitle = (line: string) => titlePieces(line).map(piece => 'text' in piece ? piece.text : piece.inserted).join('');
+
 /** A title line's HTML, its changes marked as the text's are */
 function titleHtml(line: string): string {
   return titlePieces(line).map(piece => 'text' in piece ? escapeHtmlText(piece.text)
@@ -590,14 +598,16 @@ export function convertMdToHtml(markdown: string, options: HtmlExportOptions): {
   const warnings: string[] = [];
   const images = new PageImages(options, warnings);
   const body = pageParser(options, images).render(source, { currentDocument: options.documentPath });
-  const title = metadata.title?.filter(line => line.trim()) ?? [];
-  const name = title.map(line => titlePieces(line).map(piece => 'text' in piece ? piece.text : piece.inserted).join('').trim()).join(' ')
+  // Each line, a blank one too, as the fonts go by line
+  const settings = options.acceptChanges ? { ...metadata, title: metadata.title?.map(acceptedTitle) } : metadata;
+  const title = settings.title?.filter(line => line.trim()) ?? [];
+  const name = title.map(line => acceptedTitle(line).trim()).join(' ')
     || basename(options.documentPath, extname(options.documentPath));
   const html = '<!DOCTYPE html>\n<html' + (metadata.locale ? ' lang="' + escapeHtmlText(metadata.locale) + '"' : '') + '>\n<head>\n<meta charset="utf-8">\n'
     + '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_SECURITY_POLICY + '">\n'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
     + '<title>' + escapeHtmlText(name) + '</title>\n<style>\n' + PAGE_CSS + fontSettingsCss(metadata) + '</style>\n</head>\n<body>\n<main>\n'
-    + (title.length ? titleBlockHtml(metadata) : '')
+    + (title.length ? titleBlockHtml(settings) : '')
     + body + '</main>\n</body>\n</html>\n';
   return { html, warnings: [...new Set(warnings)] };
 }

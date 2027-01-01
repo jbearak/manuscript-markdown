@@ -134,10 +134,9 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 | Group | Item |
 |-------|------|
 | Export | **Export to Word** |
-| | **Export to Word with Template** |
 | | **Export to PDF** |
-| | **Export to PDF with Template** |
 | | **Export to HTML** |
+| | **More Export Options** — **Export to Word with Template**, **Export to PDF with Template**, **Export to PDF with Changes Accepted** and **Export to HTML with Changes Accepted** |
 | Settings | **Document** — title, author, timezone, hard line breaks, and caption titles, locations and [style names](specification.md#styles-for-numbered-captions) |
 | | **Typography** — body, heading, and title typography; paragraph layout; blockquotes; callout labels; colors; and custom styles |
 | | **Tables** — fonts, widths, borders, number formatting, and source line-width limits |
@@ -150,9 +149,11 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 >
 > **Export to HTML** writes a `.html`: what the preview shows, as one web page. See [Export to HTML](#export-to-html-md--html).
 >
-> The Markdown preview's title bar has the same icon. Its menu has **Export to Word**, **Export to Word with Template**, **Export to PDF**, **Export to PDF with Template** and **Export to HTML**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
+> The Markdown preview's title bar has the same icon. Its menu has **Export to Word**, **Export to PDF**, **Export to HTML** and **More Export Options**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
 >
 > **Export to Word with Template** and **Export to PDF with Template** first open a file picker so you can choose any `.docx` file whose paragraph formatting styles (fonts, sizes, spacing, colors), page setup, and headers and footers will be applied to the exported document. To keep the fonts, colors or page numbers you set in the `.docx` you're replacing, choose that file.
+>
+> **Export to PDF with Changes Accepted** and **Export to HTML with Changes Accepted** show the paper as it reads once every tracked change is accepted. See [Export with Changes Accepted](#export-with-changes-accepted).
 >
 > Each settings submenu contains one item per supported YAML frontmatter field. Choosing an item inserts that field if it is missing, or selects its current value if it already exists. Available values are shown automatically when the field has predefined choices. If no frontmatter exists, a block is created automatically. **Typography → Callout Labels** inserts or selects `callout-labels`; labels default to `true`, and setting the field to `false` hides callout type labels in preview and DOCX output while preserving callout styling.
 
@@ -213,10 +214,12 @@ Right-click a file in the Explorer to see these items:
 | `.docx` | **Export to Markdown** | `manuscript-markdown.convertDocx` |
 | `.docx` (local only) | **Open in Word** | `manuscript-markdown.openInWord` |
 | `.md` | **Export to Word** | `manuscript-markdown.exportToWord` |
-| `.md` | **Export to Word with Template** | `manuscript-markdown.exportToWordWithTemplate` |
 | `.md` | **Export to PDF** | `manuscript-markdown.exportToPdf` |
-| `.md` | **Export to PDF with Template** | `manuscript-markdown.exportToPdfWithTemplate` |
 | `.md` | **Export to HTML** | `manuscript-markdown.exportToHtml` |
+| `.md` | **More Export Options → Export to Word with Template** | `manuscript-markdown.exportToWordWithTemplate` |
+| `.md` | **More Export Options → Export to PDF with Template** | `manuscript-markdown.exportToPdfWithTemplate` |
+| `.md` | **More Export Options → Export to PDF with Changes Accepted** | `manuscript-markdown.exportToPdfWithChangesAccepted` |
+| `.md` | **More Export Options → Export to HTML with Changes Accepted** | `manuscript-markdown.exportToHtmlWithChangesAccepted` |
 
 ---
 
@@ -356,6 +359,10 @@ Writes what the preview shows as a web page with the same base name (e.g., `repo
 Its bibliography and CSL messages are Export to Word's, and an existing `.html` gets the same dialog and [choices](#export-to-word-md--docx) as an existing `.docx`. The finished notification's local button is **Open in Browser**.
 
 **Error** — `"Export to HTML failed: <error>"`
+
+### Export with Changes Accepted
+
+**Export to PDF with Changes Accepted** and **Export to HTML with Changes Accepted** behave the same as [Export to PDF](#export-to-pdf-md--pdf) and [Export to HTML](#export-to-html-md--html), and write the same file, but show the paper as it reads once every tracked change is accepted. The Markdown keeps its changes. See [Export with changes accepted](converter.md#export-with-changes-accepted).
 
 ---
 

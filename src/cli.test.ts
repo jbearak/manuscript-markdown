@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import JSZip from 'jszip';
-import { PDFDocument } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDocument, type PDFRawStream } from 'pdf-lib';
 import { forgetStyleFiles, loadStyle } from './csl-loader';
 import { MAX_DOCX_BYTES } from './zip-budget';
 import {
@@ -489,6 +489,36 @@ test('MD→PDF writes a PDF, and no .docx beside the source', async () => {
       .rejects.toThrow('A PDF export needs a .pdf --output path');
     const other = path.join(tempDir, 'other.pdf');
     expect(await runCli([inputPath, '--output', other])).toEqual([other]);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('--accept-changes exports the paper to PDF and HTML as it reads with its changes accepted', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  const file = (name: string) => path.join(tempDir, name);
+  // What its pages draw, without the file's own date
+  const drawn = async (name: string) => (await PDFDocument.load(fs.readFileSync(file(name)))).getPages().map(page => {
+    const contents = page.node.Contents();
+    return (contents instanceof PDFArray ? contents.asArray().map(ref => page.doc.context.lookup(ref)) : [contents])
+      .map(stream => Buffer.from(decodePDFRawStream(stream as PDFRawStream).decode()).toString('latin1')).join('');
+  });
+  try {
+    fs.writeFileSync(file('changed.md'), 'A {--first--}{++second++} draft.\n\n{--Gone.--}\n');
+    fs.writeFileSync(file('accepted.md'), 'A second draft.\n');
+    await runCli([file('accepted.md'), '--to', 'pdf']);
+    await runCli([file('changed.md'), '--to', 'pdf']);
+    expect(await drawn('changed.pdf')).not.toEqual(await drawn('accepted.pdf'));
+    await runCli([file('changed.md'), '--to', 'pdf', '--accept-changes', '--force']);
+    expect(await drawn('changed.pdf')).toEqual(await drawn('accepted.pdf'));
+
+    await runCli([file('changed.md'), '--output', file('changed.html'), '--accept-changes']);
+    expect(fs.readFileSync(file('changed.html'), 'utf8')).toContain('</style>\n<p>A second draft.</p>\n</main>');
+
+    // Not where the changes would stay, unsaid
+    for (const to of [[], ['--to', 'docx'], ['--to', 'md']]) {
+      await expect(runCli([file('changed.md'), ...to, '--accept-changes'])).rejects.toThrow('--accept-changes needs --to pdf or --to html');
+    }
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

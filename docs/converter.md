@@ -6,8 +6,9 @@
 | --- | --- | --- |
 | Import a Word file | Right-click `paper.docx` in Explorer → **Export to Markdown** | `paper.md` and, if the file contains bibliography data, `paper.bib` |
 | Send an editable draft | Open `paper.md` → **Export → Export to Word** | `paper.docx` with Word comments and revisions |
-| Use a journal’s layout, or keep one set in Word | **Export → Export to Word with Template** → choose a `.docx` | Your manuscript with the [template’s styles and page setup](#template-support) |
+| Use a journal’s layout, or keep one set in Word | **Export → More Export Options → Export to Word with Template** → choose a `.docx` | Your manuscript with the [template’s styles and page setup](#template-support) |
 | Check pagination | **Export → Export to PDF** | `paper.pdf` without writing a Word file |
+| Share a clean copy | **Export → More Export Options → Export to PDF with Changes Accepted**, or to HTML | `paper.pdf` or `paper.html`, [without the markup](#export-with-changes-accepted) |
 | Share a web page | **Export → Export to HTML** | `paper.html`, [one file](#export-to-html) that opens in any browser |
 
 The [CLI](cli.md) offers the same conversion directions. For a paper in sections, export [the parent file](guides/research-paper.md#writing-a-paper-in-separate-files).
@@ -22,7 +23,7 @@ The [CLI](cli.md) offers the same conversion directions. For a paper in sections
 | Comments on part of a code span | The [whole span](#comment-boundary-expansion-in-code-runs) may be marked. |
 | Live Zotero citations | Check the [keys and identity fields](zotero-roundtrip.md#bibtex-and-zotero-identity) in the companion bibliography. Typed citations stay ordinary text. |
 | Tables linked to external data | Import restores the [directive](embedded-tables.md#round-trip-behavior). Transfer corrections to the source file before exporting again. |
-| A PDF proof | [Tracked edits are visible and comments are omitted](#export-to-pdf). Check font warnings and page breaks. |
+| A PDF proof | [Tracked edits are visible](#export-to-pdf) unless you [accept them](#export-with-changes-accepted), and comments are omitted. Check font warnings and page breaks. |
 
 [Known limitations](#known-limitations) · [Equations](#latex-equations) · [Images](#images) · [Cross-references](#cross-references) · [Citation keys](#citation-key-formats) · [Word settings](#yaml-frontmatter)
 
@@ -520,7 +521,7 @@ Chinese, Japanese and Korean text, which none of the bundled fonts has, is set i
 
 What the PDF shows differs from Word's printout in a few places:
 
-- Tracked changes show as markup: insertions underlined and deletions struck through, in color.
+- Tracked changes show as markup: insertions underlined and deletions struck through, in color. To leave the markup out, [export with changes accepted](#export-with-changes-accepted).
 - Comments aren't printed.
 - Equations are set by the extension, close to Word's but not glyph for glyph.
 - Images: PNG and JPEG are drawn as they are, a GIF as its first frame, and an SVG as vector graphics: shapes, paths, fills and strokes, markers (as arrowheads), transforms, clipping and text.
@@ -537,13 +538,27 @@ The page counts are checked against LibreOffice's for the same `.docx` (see [Dev
 
 The page shows what the preview shows, with the frontmatter's title at the top: numbered figures and tables, formatted citations and the bibliography, notes, values and embedded tables. Cross-references, notes and links to headings, as `[Methods](#methods)`, are links. After you follow a link to a figure, table or note, a **Back** link in the corner of the window returns you to the link you clicked. A note with more than one reference also ends with a ↩ for each. It fits screens of any width, and prints without the screen's margins.
 
-- **Tracked changes** show as insertions and deletions, in color, whichever markup view the preview is in. For clean text, [resolve them in a copy](guides/review.md#accept-reject-or-reply-in-markdown) first.
+- **Tracked changes** show as insertions and deletions, in color, whichever markup view the preview is in. To leave the markup out, [export with changes accepted](#export-with-changes-accepted).
 - **Comments** are left out of the file, both reviewers' comments and HTML comments (`<!-- ... -->`), so nobody finds them in the page's source. A `{>>comment<<}` typed where Word shows it as text, as in the title or a raw HTML table, is text here too. The highlight on the text a comment is about is left out too. The bibliography lists what Word's does, so a work cited only in a comment that has a blank line in it, inside raw HTML, stays there.
 - **Equations** are MathML, which current browsers draw themselves, and are the ones Word gets.
 - **Images** in the paper's project are embedded where they are PNG, JPEG, GIF or SVG files. An image on the web stays a link to it. A local image that can't be embedded has a warning.
 - **Fonts, sizes, font styles and code colors** are the ones the [frontmatter](specification.md#yaml-frontmatter) sets, such as `font`, `font-size`, `header-font`, `title-font-style`, `table-font-size` and `code-background-color`, and a [table's own font and size](specification.md#table-font-configuration). What you don't set keeps the page's own look, with sizes in proportion to the text's. Code in a line is always a little smaller than the text around it, where Word has the two the same size. The page names its fonts but doesn't contain them, so a reader without one sees a similar font.
 - **Word templates, line spacing, paragraph indents, column widths and page setup** are for Word and PDF. The page does have the [custom styles](specification.md#custom-styles) and table borders the preview shows.
 - **Raw HTML** in the paper is kept, but the page runs no scripts and loads no frames.
+
+## Export with changes accepted
+
+**Export to PDF with Changes Accepted** and **Export to HTML with Changes Accepted** (in **Export → More Export Options**, or `--accept-changes` with `--to pdf` or `--to html` on the [command line](cli.md)) show the paper as it reads once every tracked change is accepted: added text reads as plain text, and deleted text goes, along with any paragraph, heading, list item or table row that held only deleted text. Notes, lists and citations are numbered without what was deleted. The Markdown file keeps its changes.
+
+The file has the same name as without the option, `paper.pdf` or `paper.html`, so export asks before it replaces one with the other.
+
+To use a Word template too, which the menu has no item for, add `--template` on the command line:
+
+```sh
+manuscript-markdown paper.md --to pdf --accept-changes --template journal.docx
+```
+
+To keep some changes and reject others, [resolve them in a copy](guides/review.md#accept-reject-or-reply-in-markdown) instead.
 
 ## Export to Word
 
@@ -553,7 +568,7 @@ The converter also supports exporting Markdown back to DOCX, completing the roun
 
 1. Open a Markdown file in VS Code
 2. Click the **Export** submenu in the editor title bar
-3. Choose **Export to Word** for default styling, or **Export to Word with Template** to use a template DOCX for fonts, sizes, spacing, page setup, headers and footers
+3. Choose **Export to Word** for default styling, or **More Export Options → Export to Word with Template** to use a template DOCX for fonts, sizes, spacing, page setup, headers and footers
 
 If a companion `.bib` file exists with the same base name, it is automatically loaded for citation resolution. You can also specify a custom bibliography path in the YAML frontmatter using the `bibliography` field (see [Specification](specification.md#bibtex-companion-file)).
 
