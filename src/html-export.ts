@@ -23,7 +23,7 @@ import { basename, dirname, extname, posix, resolve, win32 } from 'path';
 import { getDefaultColorScheme } from './alert-colors';
 import { crossRefLabel } from './citation-syntax';
 import { restoreCriticLineBreaks } from './critic-markup';
-import { splitCriticMarkupInMath } from './critic-math';
+import { splitCriticMarkupInMath, type CriticMathPart } from './critic-math';
 import type { EmbedResolver } from './embed-preprocess';
 import { MAX_NAME_LENGTH, parseFrontmatter, type ColorScheme, type Frontmatter } from './frontmatter';
 import { escapeHtmlText, filterGfmDisallowedTags, isGfmDisallowedRawHtml } from './gfm';
@@ -311,8 +311,9 @@ function frontmatterRule(state: StateBlock, startLine: number, _endLine: number,
 /** An equation, as Word export reads one (see mathRule in
  *  md-to-docx-parse.ts), but for inline math that a comment splits, or a
  *  highlight one equation can't hold, which the preview's own rule after
- *  this splits alike */
-function mathRule(state: StateInline, silent: boolean): boolean {
+ *  this splits alike. One that `acceptChanges` leaves nothing of is in a
+ *  deletion, which the preview drops with a paragraph or row it's alone in. */
+function mathRule(state: StateInline, silent: boolean, acceptChanges = false): boolean {
   if (state.src.charCodeAt(state.pos) !== 0x24) return false;
   const match = findDollarMathAt(state.src, state.pos, DOCX_DOLLAR_MATH_OPTIONS);
   if (match?.kind !== 'math') return false;
@@ -321,13 +322,30 @@ function mathRule(state: StateInline, silent: boolean): boolean {
   const parts = display ? undefined : splitCriticMarkupInMath(content);
   if (parts && !(parts.every(isTrackedMathPart) && (!parts.some(part => part.type === 'highlight') || trackedEquationLatex(parts) !== undefined))) return false;
   if (!silent) {
+    const changed = acceptChanges ? splitCriticMarkupInMath(content) : undefined;
+    const deleted = !!changed && !equationViewLatex(changed, true).trim();
+    if (deleted) state.push('manuscript_markdown_deletion_open', 'del', 1);
     const token = state.push('math_inline', 'math', 0);
     token.markup = '$';
     token.content = content;
     token.meta = { display };
+    if (deleted) state.push('manuscript_markdown_deletion_close', 'del', -1);
   }
   state.pos = match.end;
   return true;
+}
+
+/** An equation's `parts` with its changes accepted, and its highlights */
+function acceptedParts(parts: CriticMathPart[]): CriticMathPart[] {
+  const accepted: CriticMathPart[] = [];
+  for (let at = 0; at < parts.length;) {
+    let end = at;
+    while (end < parts.length && parts[end].type !== 'highlight') end++;
+    if (end > at) accepted.push({ type: 'math', content: equationViewLatex(parts.slice(at, end), true) });
+    if (end < parts.length) accepted.push(parts[end]);
+    at = end + 1;
+  }
+  return accepted;
 }
 
 function equationHtml(token: Token, acceptChanges = false): string {
@@ -336,9 +354,10 @@ function equationHtml(token: Token, acceptChanges = false): string {
   if (!latex.trim()) return '';
   // Its unsupported commands are in Word export's warnings, which HTML's hold.
   // A comment in display math splits nothing in Word, which has it as LaTeX.
-  const parts = splitCriticMarkupInMath(latex)?.filter(part => part.type !== 'comment');
-  const omml = parts && acceptChanges ? generateMathXml(equationViewLatex(parts, true), display)
-    : parts ? generateTrackedMathXml(parts, (element, content) => '<' + element + '>' + content + '</' + element + '>', undefined, display)
+  const written = splitCriticMarkupInMath(latex)?.filter(part => part.type !== 'comment');
+  const parts = written && acceptChanges ? acceptedParts(written) : written;
+  const omml = parts
+    ? generateTrackedMathXml(parts, (element, content) => '<' + element + '>' + content + '</' + element + '>', undefined, display)
     : generateMathXml(latex, display);
   const math = ommlToMathml(omml, display);
   return display ? '<span class="equation">' + math + '</span>' : math;
@@ -513,7 +532,7 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
   };
 
   md.block.ruler.before('table', 'html_frontmatter', frontmatterRule);
-  md.inline.ruler.before('manuscript_markdown_critic_math', 'html_math', mathRule);
+  md.inline.ruler.before('manuscript_markdown_critic_math', 'html_math', (state, silent) => mathRule(state, silent, options.acceptChanges));
   md.core.ruler.after('block', 'html_table_fonts', tableFontsRule);
   md.core.ruler.after('inline', 'html_open_comments', openCommentsRule);
   md.core.ruler.before('text_join', 'html_image_sizes', imageSizesRule);

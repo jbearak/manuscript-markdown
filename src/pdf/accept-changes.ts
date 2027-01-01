@@ -38,10 +38,11 @@ function isDeletedWhole(node: XmlNode): boolean {
 const markIsDeleted = (paragraph: XmlNode) => !!child(child(child(paragraph, 'pPr'), 'rPr'), 'del');
 const endsSection = (paragraph: XmlNode) => !!child(child(paragraph, 'pPr'), 'sectPr');
 
-/** Whether `node` shows anything, and not only spaces, or a field's parts */
+/** Whether `node` shows anything, and not only spaces, a field's parts or a
+ *  task's box */
 function shows(node: XmlNode): boolean {
   switch (local(node)) {
-    case 't': return childrenOf(node).some(n => isText(n) && /\S/.test(String(n['#text'])));
+    case 't': return childrenOf(node).some(n => isText(n) && /[^\s☐☒]/.test(String(n['#text'])));
     case 'sym': case 'noBreakHyphen': case 'drawing': case 'pict': case 'object': case 'pgNum':
     case 'footnoteReference': case 'endnoteReference': case 'footnoteRef': case 'endnoteRef': return true;
     case 'br': return /^(?:page|column)$/.test(Object.values(node[':@'] ?? {}).join());
@@ -63,16 +64,36 @@ function joins(first: XmlNode, second: XmlNode): boolean {
   const [a, b] = [first, second].map(paragraph => child(paragraph, 'pPr'));
   const [style, next] = [a, b].map(pPr => val(child(pPr, 'pStyle')) ?? '');
   if (endsSection(first) || isItem(b) || /^Heading\d$/.test(style)) return false;
-  return style === next || isItem(a) && next === 'ManuscriptListContinuation';
+  return next === (isItem(a) ? 'ManuscriptListContinuation' : style);
 }
 
 /** Give `first` the text of `second`, its mark, and its section's end */
 function join(first: XmlNode, second: XmlNode): void {
   const [a, b] = [first, second].map(paragraph => child(paragraph, 'pPr'));
-  if (!markIsDeleted(second)) setChildren(child(a, 'rPr')!, childrenOf(child(a, 'rPr')!).filter(n => !isDeletion(n)));
+  const rPr = child(a, 'rPr');
+  if (rPr && !markIsDeleted(second)) setChildren(rPr, childrenOf(rPr).filter(n => !isDeletion(n)));
   const sectPr = child(b, 'sectPr');
   if (sectPr) childrenOf(a!).push(sectPr);
   pushAll(childrenOf(first), childrenOf(second).filter(n => n !== b));
+}
+
+/** Whether `node` is an empty paragraph export writes for a quote: one at
+ *  each end, for its border, or a blank line after it, by its properties */
+const isQuoteSpace = (node: XmlNode | undefined, properties: 'pBdr,spacing,ind' | 'spacing'): boolean =>
+  !!node && !isText(node) && local(node) === 'p' && !shows(node) && childrenOf(child(node, 'pPr') ?? { pPr: [] }).map(local).join() === properties;
+
+/** Those of each quote in `blocks` whose every paragraph `goes` */
+function spacesOfDeletedQuotes(blocks: XmlNode[], goes: (node: XmlNode) => boolean): Set<XmlNode> {
+  const spaces = new Set<XmlNode>();
+  const ends = blocks.flatMap((block, at) => isQuoteSpace(block, 'pBdr,spacing,ind') ? [at] : []);
+  for (let k = 0; k + 1 < ends.length; k += 2) {
+    const quote = blocks.slice(ends[k] + 1, ends[k + 1]);
+    if (!quote.some(goes) || !quote.every(block => goes(block) || isMark(block))) continue;
+    spaces.add(blocks[ends[k]]);
+    spaces.add(blocks[ends[k + 1]]);
+    for (let at = ends[k + 1] + 1; isQuoteSpace(blocks[at], 'spacing'); at++) spaces.add(blocks[at]);
+  }
+  return spaces;
 }
 
 /** Accept the changes in `node`, and give whether any deleted some of it */
@@ -81,6 +102,8 @@ export function acceptChanges(node: XmlNode): boolean {
   // Those of `kept` that lost some of what they held
   const lost = new Set<XmlNode>();
   let loses = false;
+  // Whether a list's item lost its first paragraph, so it starts with its next
+  const startsItem = (p: XmlNode) => lost.has(p) && isItem(child(p, 'pPr')) && !shows(p);
   // The paragraph right before
   let paragraph: XmlNode | undefined;
   for (const c of childrenOf(node)) {
@@ -100,7 +123,7 @@ export function acceptChanges(node: XmlNode): boolean {
       continue;
     }
     if (local(c) === 'p') {
-      if (paragraph && markIsDeleted(paragraph) && joins(paragraph, c)) {
+      if (paragraph && (markIsDeleted(paragraph) || startsItem(paragraph)) && joins(paragraph, c)) {
         join(paragraph, c);
         lost.add(paragraph);
         continue;
@@ -119,7 +142,8 @@ export function acceptChanges(node: XmlNode): boolean {
       default: return false;
     }
   };
-  const left = kept.filter(c => !goes(c));
+  const spaces = loses ? spacesOfDeletedQuotes(kept, goes) : undefined;
+  const left = kept.filter(c => !goes(c) && !spaces?.has(c));
   // A table's cell ends in a paragraph, empty if need be
   const last = kept[kept.length - 1];
   if (local(node) === 'tc' && last && !left.includes(last)) left.push(last);

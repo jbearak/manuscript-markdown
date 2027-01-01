@@ -1352,11 +1352,12 @@ function withNoteNumbers(xml: string, numbers: ReadonlyMap<number, string>, numb
  * change can't take the note from a reference that stays.
  */
 function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition' | 'deletion'): string {
+  const label = run.footnoteLabel || '';
   if (state.acceptChanges) {
-    if (revision === 'deletion') return '';
+    // As text, which goes with the deletion, and tells a row it's all deleted
+    if (revision === 'deletion') return '<w:r>' + delText('[^' + label + ']') + '</w:r>';
     revision = undefined;
   }
-  const label = run.footnoteLabel || '';
   // A reference needs a matching note (ISO/IEC 29500-1 §§17.11.7,
   // 17.11.14). Keep a missing one as text, as the preview does, and one to a
   // note Word can't have, with a mark that says it's one (see
