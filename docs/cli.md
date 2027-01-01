@@ -95,6 +95,8 @@ manuscript-markdown paper.md --output out/paper.html
 
 Produces `paper.html`, one web page with its images in it and no comments. See [Export to HTML](converter.md#export-to-html).
 
+To show the paper without its markup, as it reads once every tracked change is accepted, add `--accept-changes` to either export. See [Export with changes accepted](converter.md#export-with-changes-accepted).
+
 ### Word counts
 
 ```sh
@@ -165,6 +167,7 @@ Export options apply to Word and PDF. HTML takes them too, but for the Word temp
 | `--tracked-change-attribution` | DOCX→MD | Keep each tracked change's author and time as [attribution](criticmarkup.md#change-attribution) after it | `false` |
 | `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
 | `--to md` | Export | Write `name.resolved.md` with each [value](values.md#quarto-and-other-tools), included section and included table filled in, for other tools. It's written even with value warnings: a value with a warning is still filled in where it has text, and only one that can't be read stays as its shortcode; add `--strict` to write nothing then | — |
+| `--accept-changes` | PDF, HTML | Show the paper with its [tracked changes accepted](converter.md#export-with-changes-accepted) | `false` |
 | `--check <docx>` | Export | List the values in a .docx that differ from what the values files give now, each with [the sentence it's in](values.md#staying-current), and fail if any does | — |
 | `--word-count` | both | Print the [number of words](#word-counts), overall and by section, with tracked changes accepted. Converts nothing | `false` |
 | `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does. Each value's warning names its place, as `paper.md:12:5:`, or `sections/methods.md:3:10:` for one in an included section | `false` |
@@ -214,6 +217,9 @@ manuscript-markdown paper.md --to pdf --force
 
 # Export to one web page
 manuscript-markdown paper.md --to html
+
+# Export a clean PDF, with tracked changes accepted
+manuscript-markdown paper.md --to pdf --accept-changes
 ```
 
 ## Zotero

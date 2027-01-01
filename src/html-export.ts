@@ -23,7 +23,7 @@ import { basename, dirname, extname, posix, resolve, win32 } from 'path';
 import { getDefaultColorScheme } from './alert-colors';
 import { crossRefLabel } from './citation-syntax';
 import { restoreCriticLineBreaks } from './critic-markup';
-import { splitCriticMarkupInMath } from './critic-math';
+import { splitCriticMarkupInMath, type CriticMathPart } from './critic-math';
 import type { EmbedResolver } from './embed-preprocess';
 import { MAX_NAME_LENGTH, parseFrontmatter, type ColorScheme, type Frontmatter } from './frontmatter';
 import { escapeHtmlText, filterGfmDisallowedTags, isGfmDisallowedRawHtml } from './gfm';
@@ -34,7 +34,7 @@ import { ommlToMathml } from './html/mathml';
 import { getImageContentType } from './image-utils';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { titlePieces } from './md-to-docx';
-import { generateMathXml, generateTrackedMathXml, trackedEquationLatex } from './md-to-docx-citations';
+import { equationViewLatex, generateMathXml, generateTrackedMathXml, trackedEquationLatex } from './md-to-docx-citations';
 import { TABLE_FONT_RE, TABLE_FONT_SIZE_RE, isTrackedMathPart, parseMarkdownImageDimension } from './md-to-docx-parse';
 import { mermaidRenderer } from './mermaid/load';
 import { normalizeNewlines } from './newlines';
@@ -54,6 +54,9 @@ export interface HtmlExportOptions {
   colors?: ColorScheme;
   embedResolver?: EmbedResolver;
   maxDtaFileSize?: number;
+  /** Whether the page shows the paper with its tracked changes accepted, as
+   *  the preview with no markup does, and not each change as marked */
+  acceptChanges?: boolean;
 }
 
 /** The bytes of all the images in a page, each time it shows one, as each
@@ -308,8 +311,9 @@ function frontmatterRule(state: StateBlock, startLine: number, _endLine: number,
 /** An equation, as Word export reads one (see mathRule in
  *  md-to-docx-parse.ts), but for inline math that a comment splits, or a
  *  highlight one equation can't hold, which the preview's own rule after
- *  this splits alike */
-function mathRule(state: StateInline, silent: boolean): boolean {
+ *  this splits alike. One that `acceptChanges` leaves nothing of is in a
+ *  deletion, which the preview drops with a paragraph or row it's alone in. */
+function mathRule(state: StateInline, silent: boolean, acceptChanges = false): boolean {
   if (state.src.charCodeAt(state.pos) !== 0x24) return false;
   const match = findDollarMathAt(state.src, state.pos, DOCX_DOLLAR_MATH_OPTIONS);
   if (match?.kind !== 'math') return false;
@@ -318,22 +322,40 @@ function mathRule(state: StateInline, silent: boolean): boolean {
   const parts = display ? undefined : splitCriticMarkupInMath(content);
   if (parts && !(parts.every(isTrackedMathPart) && (!parts.some(part => part.type === 'highlight') || trackedEquationLatex(parts) !== undefined))) return false;
   if (!silent) {
+    const changed = acceptChanges ? splitCriticMarkupInMath(content) : undefined;
+    const deleted = !!changed && !equationViewLatex(changed, true).trim();
+    if (deleted) state.push('manuscript_markdown_deletion_open', 'del', 1);
     const token = state.push('math_inline', 'math', 0);
     token.markup = '$';
     token.content = content;
     token.meta = { display };
+    if (deleted) state.push('manuscript_markdown_deletion_close', 'del', -1);
   }
   state.pos = match.end;
   return true;
 }
 
-function equationHtml(token: Token): string {
+/** An equation's `parts` with its changes accepted, and its highlights */
+function acceptedParts(parts: CriticMathPart[]): CriticMathPart[] {
+  const accepted: CriticMathPart[] = [];
+  for (let at = 0; at < parts.length;) {
+    let end = at;
+    while (end < parts.length && parts[end].type !== 'highlight') end++;
+    if (end > at) accepted.push({ type: 'math', content: equationViewLatex(parts.slice(at, end), true) });
+    if (end < parts.length) accepted.push(parts[end]);
+    at = end + 1;
+  }
+  return accepted;
+}
+
+function equationHtml(token: Token, acceptChanges = false): string {
   const display = !!token.meta?.display;
   const latex = restoreCriticLineBreaks(token.meta?.manuscriptMathSource ?? token.content);
   if (!latex.trim()) return '';
   // Its unsupported commands are in Word export's warnings, which HTML's hold.
   // A comment in display math splits nothing in Word, which has it as LaTeX.
-  const parts = splitCriticMarkupInMath(latex)?.filter(part => part.type !== 'comment');
+  const written = splitCriticMarkupInMath(latex)?.filter(part => part.type !== 'comment');
+  const parts = written && acceptChanges ? acceptedParts(written) : written;
   const omml = parts
     ? generateTrackedMathXml(parts, (element, content) => '<' + element + '>' + content + '</' + element + '>', undefined, display)
     : generateMathXml(latex, display);
@@ -501,21 +523,23 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
     popups: false,
     readBibliography: () => options.bibtex === undefined ? undefined : { path: 'references.bib', text: options.bibtex },
     entries: options.entries,
+    acceptChanges: options.acceptChanges,
   };
+  if (options.acceptChanges) md.manuscriptPreviewMarkup = 'none';
   md.manuscriptDiagrams = (source, font) => {
     const result = mermaidRenderer().renderMermaid(source, font);
     return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
   };
 
   md.block.ruler.before('table', 'html_frontmatter', frontmatterRule);
-  md.inline.ruler.before('manuscript_markdown_critic_math', 'html_math', mathRule);
+  md.inline.ruler.before('manuscript_markdown_critic_math', 'html_math', (state, silent) => mathRule(state, silent, options.acceptChanges));
   md.core.ruler.after('block', 'html_table_fonts', tableFontsRule);
   md.core.ruler.after('inline', 'html_open_comments', openCommentsRule);
   md.core.ruler.before('text_join', 'html_image_sizes', imageSizesRule);
   md.core.ruler.push('html_page', pageRule);
 
   const { rules } = md.renderer;
-  rules.math_inline = (tokens, idx) => equationHtml(tokens[idx]);
+  rules.math_inline = (tokens, idx) => equationHtml(tokens[idx], options.acceptChanges);
   const imageHtml = rules.image!;
   rules.image = (tokens, idx, ...rest) => {
     const source = images.source(tokens[idx].attrGet('src') ?? '');
@@ -561,6 +585,9 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
   return md;
 }
 
+/** A title line's text with its changes accepted */
+const acceptedTitle = (line: string) => titlePieces(line).map(piece => 'text' in piece ? piece.text : piece.inserted).join('');
+
 /** A title line's HTML, its changes marked as the text's are */
 function titleHtml(line: string): string {
   return titlePieces(line).map(piece => 'text' in piece ? escapeHtmlText(piece.text)
@@ -590,14 +617,16 @@ export function convertMdToHtml(markdown: string, options: HtmlExportOptions): {
   const warnings: string[] = [];
   const images = new PageImages(options, warnings);
   const body = pageParser(options, images).render(source, { currentDocument: options.documentPath });
-  const title = metadata.title?.filter(line => line.trim()) ?? [];
-  const name = title.map(line => titlePieces(line).map(piece => 'text' in piece ? piece.text : piece.inserted).join('').trim()).join(' ')
+  // Each line, a blank one too, as the fonts go by line
+  const settings = options.acceptChanges ? { ...metadata, title: metadata.title?.map(acceptedTitle) } : metadata;
+  const title = settings.title?.filter(line => line.trim()) ?? [];
+  const name = title.map(line => acceptedTitle(line).trim()).join(' ')
     || basename(options.documentPath, extname(options.documentPath));
   const html = '<!DOCTYPE html>\n<html' + (metadata.locale ? ' lang="' + escapeHtmlText(metadata.locale) + '"' : '') + '>\n<head>\n<meta charset="utf-8">\n'
     + '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_SECURITY_POLICY + '">\n'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
     + '<title>' + escapeHtmlText(name) + '</title>\n<style>\n' + PAGE_CSS + fontSettingsCss(metadata) + '</style>\n</head>\n<body>\n<main>\n'
-    + (title.length ? titleBlockHtml(metadata) : '')
+    + (title.length ? titleBlockHtml(settings) : '')
     + body + '</main>\n</body>\n</html>\n';
   return { html, warnings: [...new Set(warnings)] };
 }

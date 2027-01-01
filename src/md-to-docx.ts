@@ -567,6 +567,12 @@ export interface MdToDocxOptions {
    *  a web page, which takes this export's warnings and `entries`, there is
    *  none: `docx` is empty. */
   format?: 'docx' | 'pdf' | 'html';
+  /** Whether the PDF or web page this is made for shows the paper with its
+   *  tracked changes accepted. The .docx has them still, for the PDF to
+   *  accept (see pdf/accept-changes.ts), but for its deleted references to
+   *  notes: a note is its first other reference's, whose number that
+   *  gives, or goes, with what only it cites. */
+  acceptChanges?: boolean;
 }
 
 export interface MdToDocxResult {
@@ -728,6 +734,7 @@ export interface DocxGenState {
   noteImageRelationships: Map<string, { rId: string; mediaPath: string }>; // dedup key -> { rId, media path } for images inside footnote/endnote bodies
   noteNextRId: number; // next rId for footnotes.xml.rels (independent of document rIds)
   footnoteCrossRefLabels: Set<string>; // footnote labels that have 2+ references (need bookmarks + cross-ref fields)
+  acceptChanges?: boolean;           // whether what shows the .docx accepts its changes (see MdToDocxOptions)
   untrackedNoteLabels?: Set<string>; // note labels with a reference outside any tracked change (see noteReferenceXml)
   trackedNoteReference?: boolean;    // whether a note reference sits in a tracked change
   ownedNoteLabels?: Set<string>;     // note labels whose Word note reference has been written
@@ -1346,6 +1353,11 @@ function withNoteNumbers(xml: string, numbers: ReadonlyMap<number, string>, numb
  */
 function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition' | 'deletion'): string {
   const label = run.footnoteLabel || '';
+  if (state.acceptChanges) {
+    // As text, which goes with the deletion, and tells a row it's all deleted
+    if (revision === 'deletion') return '<w:r>' + delText('[^' + label + ']') + '</w:r>';
+    revision = undefined;
+  }
   // A reference needs a matching note (ISO/IEC 29500-1 §§17.11.7,
   // 17.11.14). Keep a missing one as text, as the preview does, and one to a
   // note Word can't have, with a mark that says it's one (see
@@ -5284,6 +5296,8 @@ interface CitationScan {
   styles?: Frontmatter['styles'];
   inNoteBody?: boolean;
   hasDrawing?: (image: MdRun) => boolean;
+  /** Whether a deleted reference to a note isn't reached (see MdToDocxOptions) */
+  acceptChanges?: boolean;
 }
 
 /** Run groups in reading order. Only a native caption contributes citations,
@@ -5347,12 +5361,12 @@ export function hasCitations(source: string): boolean {
 
 /** A note reference or a citation that becomes a field, as generateRuns
  *  reaches it (see prescanCitations) */
-type Reached = { label: string; tracked: boolean } | { keys: string[] };
+type Reached = { label: string; tracked: boolean; deleted: boolean } | { keys: string[] };
 
 function collectReached(runs: MdRun[] | undefined, reached: Reached[], tracked: boolean, deleted: boolean): void {
   for (const run of runs ?? []) {
     if (run.type === 'footnote_ref') {
-      if (run.footnoteLabel) reached.push({ label: run.footnoteLabel, tracked });
+      if (run.footnoteLabel) reached.push({ label: run.footnoteLabel, tracked, deleted });
     } else if (run.type === 'citation') {
       if (run.keys && !deleted) reached.push({ keys: run.keys });
     } else if (run.type === 'critic_sub') {
@@ -5368,7 +5382,9 @@ function collectReached(runs: MdRun[] | undefined, reached: Reached[], tracked: 
 function reachedIn(tokenList: MdToken[], scan: CitationScan): Reached[] {
   const reached: Reached[] = [];
   for (const runs of citationRuns(tokenList, scan)) collectReached(runs, reached, false, false);
-  return reached;
+  return scan.acceptChanges
+    ? reached.filter(item => 'keys' in item || !item.deleted).map(item => 'keys' in item ? item : { ...item, tracked: false })
+    : reached;
 }
 
 /** What export reaches first, as generateRuns reaches it: the keys of the
@@ -5410,7 +5426,7 @@ export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, st
       // Parse the note as a note (inNote), as the real note parse does: a
       // note leaves a quote's or a list item's bare environment as written,
       // so a citation in it is a field, and the scan must register it too.
-      open.push(reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true), { inNoteBody: true })[Symbol.iterator]());
+      open.push(reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true), { inNoteBody: true, acceptChanges: scan.acceptChanges })[Symbol.iterator]());
     };
     enter(first);
     while (open.length > 0) {
@@ -5453,10 +5469,11 @@ export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, st
  *  Word, and the bibliography lists the same entries in the same order; and
  *  `missingKeys`, those the bibliography hasn't, of the body's fields, which
  *  export notes after the bibliography in that order (its notes' citations
- *  are written after it). */
+ *  are written after it). `acceptChanges` is convertMdToDocx's. */
 export function citationKeysAsExported(
   source: string,
   bibEntries: Map<string, BibtexEntry>,
+  acceptChanges = false,
 ): { citedKeys: string[]; missingKeys: string[] } {
   const written = normalizeNewlines(source);
   const closing = closingFenceAtEnd(maskFrontmatter(written));
@@ -5491,7 +5508,7 @@ export function citationKeysAsExported(
   for (const item of reachedIn(tokens, frontmatter)) {
     if ('keys' in item) for (const key of item.keys) if (!bibEntries.has(key)) missingKeys.add(key);
   }
-  return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries, frontmatter).citedKeys, missingKeys: [...missingKeys] };
+  return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries, { ...frontmatter, acceptChanges }).citedKeys, missingKeys: [...missingKeys] };
 }
 
 /** The lines of `body`, a document's body after its frontmatter, that are
@@ -5986,6 +6003,7 @@ export async function convertMdToDocx(
     noteImageRelationships: new Map(),
     noteNextRId: 1,
     footnoteCrossRefLabels: new Set(),
+    acceptChanges: options?.acceptChanges,
     layouts: options?.keepLayout === false ? undefined : { document: documentLayout, blocks: new Map(), written: new Map(), marks: 0, definitions: heldDefinitions, placeTexts, dates: {}, marked: new Set() },
     nextBookmarkId: 0,
     captions,
@@ -6033,6 +6051,7 @@ export async function convertMdToDocx(
     tblCapLocation: captions.tblCapLocation,
     styles: frontmatter.styles,
     hasDrawing: state.hasDrawing,
+    acceptChanges: state.acceptChanges,
   });
   for (const key of prescan.citedKeys) state.citedKeys.add(key);
   // An undefined reference must not take an ID or advance the numbering.
@@ -6095,7 +6114,7 @@ export async function convertMdToDocx(
       unformattedNotes.get(label), true);
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });
-    for (const item of reachedIn(noteBody, { inNoteBody: true })) {
+    for (const item of reachedIn(noteBody, { inNoteBody: true, acceptChanges: state.acceptChanges })) {
       if (!('label' in item)) continue;
       if (!footnoteDefs.has(item.label)) missingNoteLabels.add(item.label);
       else if (!queuedNotes.has(item.label) && holdsInNotes) (state.heldNotes ??= new Set()).add(item.label);
@@ -6109,7 +6128,7 @@ export async function convertMdToDocx(
   for (const label of state.heldNotes ?? []) {
     const noteBody = parseMd(footnoteDefs.get(label)!, [], frontmatter.breaks ?? false, noteSources.get(label)!, linkDefinitionsOf.get(tokens), undefined, true), ids = state.heldCommentIds ??= new Set();
     for (const id of commentBodiesIn(noteBody, state, new Map(), undefined, ids).keys()) ids.add(id);
-    for (const item of reachedIn(noteBody, { inNoteBody: true })) {
+    for (const item of reachedIn(noteBody, { inNoteBody: true, acceptChanges: state.acceptChanges })) {
       if ('label' in item && footnoteDefs.has(item.label) && !queuedNotes.has(item.label)) state.heldNotes!.add(item.label);
     }
   }
@@ -6283,8 +6302,10 @@ export async function convertMdToDocx(
     if (!marked) unmarkedNotes.push({ label, noteId, entry, selfRefRun });
   }
   state.noteSectionLandscape = undefined;
+  // Nor one whose references are in text an accepted change deleted
+  const deletedNotes = new Set(state.acceptChanges ? reachedIn(tokens, {}).flatMap(item => 'label' in item ? [item.label] : []) : []);
   for (const label of footnoteDefs.keys()) {
-    if (!madeNotes.has(label) && !state.heldNotes?.has(label)) state.warnings.push(`Footnote definition [^${label}] has no matching reference in the document.`);
+    if (!madeNotes.has(label) && !state.heldNotes?.has(label) && !deletedNotes.has(label)) state.warnings.push(`Footnote definition [^${label}] has no matching reference in the document.`);
   }
   // A note made before a later one cross-referenced it, as the order can
   // put it, takes its bookmark now, which the reference points to

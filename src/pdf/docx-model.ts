@@ -22,6 +22,7 @@ import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
 import { MAX_STYLE_CHAIN, xmlNumberId, xmlOn, xmlTwips } from '../xml-elements';
 import { wordListCounter, type NumberingInstances, type WordListCounter } from '../word-list-counter';
 import type { MdToDocxResult } from '../md-to-docx';
+import { acceptChanges } from './accept-changes';
 import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
@@ -1068,16 +1069,23 @@ function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode
   return Array.from({ length: n }, (_, i) => ({ x: i * (w + space), width: w }));
 }
 
-/** The document `docx` holds, read for layout. `latePictures`: the pictures it
+/** The document `docx` holds, read for layout, and with `accepted`, as it reads
+ *  with its tracked changes accepted. `latePictures`: the pictures it
  *  holds empty, which export left for layout to ask for (see MdToDocxResult) */
-export async function readDocx(docx: Uint8Array, latePictures?: LatePictures): Promise<DocModel> {
+export async function readDocx(docx: Uint8Array, latePictures?: LatePictures, accepted = false): Promise<DocModel> {
   const zip = await JSZip.loadAsync(docx);
   // A part in the encoding it declares: a template's part may be UTF-16
   const text = async (name: string) => {
     const file = zip.file(name);
     return file ? decodeXml(await file.async('uint8array')) : undefined;
   };
-  const document = parse(await text('word/document.xml'));
+  // A part with text in it
+  const story = async (name: string) => {
+    const root = parse(await text(name));
+    if (root && accepted) acceptChanges(root);
+    return root;
+  };
+  const document = await story('word/document.xml');
   if (!document) throw new Error('The .docx has no readable word/document.xml');
 
   // A part's relationships: word/header1.xml's are in word/_rels/header1.xml.rels,
@@ -1126,7 +1134,7 @@ export async function readDocx(docx: Uint8Array, latePictures?: LatePictures): P
     // readsAsText), which XML reads whatever bytes come first
     if (!/\/relationships\/(header|footer)$/.test(relTypes.get(id) ?? '') || !readsAsText(target)) continue;
     if (!byPath.has(target)) {
-      const node = parse(await text(target));
+      const node = await story(target);
       byPath.set(target, node ? { node, rels: await readRels(target) } : undefined);
     }
     const part = byPath.get(target);
@@ -1163,7 +1171,7 @@ export async function readDocx(docx: Uint8Array, latePictures?: LatePictures): P
 
   const notes = async (part: string, name: string) => {
     const map = new Map<string, Block[]>();
-    const root = parse(await text(part));
+    const root = await story(part);
     if (!root) return map;
     const own: Part = { node: root, rels: await readRels(part) };
     const count = reader.listCounter();

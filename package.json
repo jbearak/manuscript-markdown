@@ -230,8 +230,16 @@
         "title": "Export to PDF with Template"
       },
       {
+        "command": "manuscript-markdown.exportToPdfWithChangesAccepted",
+        "title": "Export to PDF with Changes Accepted"
+      },
+      {
         "command": "manuscript-markdown.exportToHtml",
         "title": "Export to HTML"
+      },
+      {
+        "command": "manuscript-markdown.exportToHtmlWithChangesAccepted",
+        "title": "Export to HTML with Changes Accepted"
       },
       {
         "command": "manuscript-markdown.setCitationStyle",
@@ -558,6 +566,10 @@
         "id": "markdown.preview.exportDocx",
         "label": "Export",
         "icon": "$(file-text)"
+      },
+      {
+        "id": "markdown.exportMore",
+        "label": "More Export Options"
       },
       {
         "id": "markdown.frontmatter.document",
@@ -1001,24 +1013,19 @@
           "group": "1_export@1"
         },
         {
-          "command": "manuscript-markdown.exportToWordWithTemplate",
+          "command": "manuscript-markdown.exportToPdf",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_export@2"
         },
         {
-          "command": "manuscript-markdown.exportToPdf",
+          "command": "manuscript-markdown.exportToHtml",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_export@3"
         },
         {
-          "command": "manuscript-markdown.exportToPdfWithTemplate",
+          "submenu": "markdown.exportMore",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_export@4"
-        },
-        {
-          "command": "manuscript-markdown.exportToHtml",
-          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
-          "group": "1_export@5"
         },
         {
           "submenu": "markdown.frontmatter.document",
@@ -1052,20 +1059,34 @@
           "group": "1_export@1"
         },
         {
-          "command": "manuscript-markdown.exportToWordWithTemplate",
+          "command": "manuscript-markdown.exportToPdf",
           "group": "1_export@2"
         },
         {
-          "command": "manuscript-markdown.exportToPdf",
+          "command": "manuscript-markdown.exportToHtml",
           "group": "1_export@3"
         },
         {
-          "command": "manuscript-markdown.exportToPdfWithTemplate",
+          "submenu": "markdown.exportMore",
           "group": "1_export@4"
+        }
+      ],
+      "markdown.exportMore": [
+        {
+          "command": "manuscript-markdown.exportToWordWithTemplate",
+          "group": "1_template@1"
         },
         {
-          "command": "manuscript-markdown.exportToHtml",
-          "group": "1_export@5"
+          "command": "manuscript-markdown.exportToPdfWithTemplate",
+          "group": "1_template@2"
+        },
+        {
+          "command": "manuscript-markdown.exportToPdfWithChangesAccepted",
+          "group": "2_accepted@1"
+        },
+        {
+          "command": "manuscript-markdown.exportToHtmlWithChangesAccepted",
+          "group": "2_accepted@2"
         }
       ],
       "markdown.preview.bibliography": [
@@ -1449,24 +1470,19 @@
           "group": "9_export@1"
         },
         {
-          "command": "manuscript-markdown.exportToWordWithTemplate",
+          "command": "manuscript-markdown.exportToPdf",
           "when": "resourceExtname == .md",
           "group": "9_export@2"
         },
         {
-          "command": "manuscript-markdown.exportToPdf",
+          "command": "manuscript-markdown.exportToHtml",
           "when": "resourceExtname == .md",
           "group": "9_export@3"
         },
         {
-          "command": "manuscript-markdown.exportToPdfWithTemplate",
+          "submenu": "markdown.exportMore",
           "when": "resourceExtname == .md",
           "group": "9_export@4"
-        },
-        {
-          "command": "manuscript-markdown.exportToHtml",
-          "when": "resourceExtname == .md",
-          "group": "9_export@5"
         }
       ],
       "bibtex.actions": [

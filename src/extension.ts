@@ -1086,31 +1086,27 @@ export function activate(context: vscode.ExtensionContext) {
 		);
 	}
 
-	// Register Markdown to PDF export command: the .docx Export to Word
-	// writes, laid out as pages (see pdf-export.ts)
-	context.subscriptions.push(
-		vscode.commands.registerCommand('manuscript-markdown.exportToPdf', async (uri?: vscode.Uri) => {
-			try {
-				await exportMdToDocx(uri, undefined, 'pdf');
-			} catch (err: unknown) {
-				const message = err instanceof Error ? err.message : String(err);
-				vscode.window.showErrorMessage('Export to PDF failed: ' + message);
-			}
-		})
-	);
-
-	// Register Markdown to HTML export command: a web page of what the
-	// preview shows (see html-export.ts)
-	context.subscriptions.push(
-		vscode.commands.registerCommand('manuscript-markdown.exportToHtml', async (uri?: vscode.Uri) => {
-			try {
-				await exportMdToDocx(uri, undefined, 'html');
-			} catch (err: unknown) {
-				const message = err instanceof Error ? err.message : String(err);
-				vscode.window.showErrorMessage('Export to HTML failed: ' + message);
-			}
-		})
-	);
+	// Register the exports to PDF, the .docx Export to Word writes laid out as
+	// pages (see pdf-export.ts), and to HTML, a web page of what the preview
+	// shows (see html-export.ts), each as the paper is, or as it reads with its
+	// tracked changes accepted
+	for (const [command, format, name, acceptChanges] of [
+		['manuscript-markdown.exportToPdf', 'pdf', 'PDF', false],
+		['manuscript-markdown.exportToPdfWithChangesAccepted', 'pdf', 'PDF', true],
+		['manuscript-markdown.exportToHtml', 'html', 'HTML', false],
+		['manuscript-markdown.exportToHtmlWithChangesAccepted', 'html', 'HTML', true],
+	] as const) {
+		context.subscriptions.push(
+			vscode.commands.registerCommand(command, async (uri?: vscode.Uri) => {
+				try {
+					await exportMdToDocx(uri, undefined, format, acceptChanges);
+				} catch (err: unknown) {
+					const message = err instanceof Error ? err.message : String(err);
+					vscode.window.showErrorMessage('Export to ' + name + ' failed: ' + message);
+				}
+			})
+		);
+	}
 
 	// Create and register word count controller
 	const wordCountController = new WordCountController({ project, openMarkdown, forget: embedFiles.forget });
@@ -2009,10 +2005,11 @@ export async function resolveDocxOutputUri(
 	return { uri: docxUri, unlinkSymlink: false, writeThrough: false };
 }
 
-/** Exports to Word, or with `format` to a PDF or web page. Styles come only
- *  from `templateDocx`, never from the .docx it replaces, so the same
- *  Markdown exports the same whatever's there. */
-async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, format: ExportFormat = 'docx'): Promise<void> {
+/** Exports to Word, or with `format` to a PDF or web page, which
+ *  `acceptChanges` shows with the paper's tracked changes accepted. Styles
+ *  come only from `templateDocx`, never from the .docx it replaces, so the
+ *  same Markdown exports the same whatever's there. */
+async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, format: ExportFormat = 'docx', acceptChanges = false): Promise<void> {
 	const input = await getMdExportInput(uri);
 	if (!input) {
 		return;
@@ -2041,6 +2038,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		embedResolver,
 		maxDtaFileSize,
 		format,
+		acceptChanges,
 		file: await byteOrderMarkOf(input.sourceUri) + input.markdown,
 		onStyleNotFound: async (styleName: string) => {
 			const choice = await vscode.window.showWarningMessage(
@@ -2065,7 +2063,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	// A PDF is the .docx Export to Word writes, laid out as pages. PDF export
 	// loads here, not at startup, for those who never export one: in the
 	// bundle it's out/pdf.js (see esbuild.mjs).
-	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx, result.latePictures) : undefined;
+	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx, result.latePictures, acceptChanges) : undefined;
 	// A web page is what the preview shows, made after the .docx, whose export
 	// downloads the CSL style, and whose warnings are the page's too
 	const page = format === 'html' ? convertMdToHtml(input.markdown, {
@@ -2076,6 +2074,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		colors,
 		embedResolver,
 		maxDtaFileSize,
+		acceptChanges,
 	}) : undefined;
 	const output = pdf ? pdf.pdf : page ? new TextEncoder().encode(page.html) : result.docx;
 	const warnings = pdf ? [...result.warnings, ...pdf.warnings]

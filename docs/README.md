@@ -59,7 +59,7 @@ Choose **New Name** to keep the old file. On import, cancel if the dialog still 
 
 ### The PDF shows deletions or has different page breaks
 
-Preview markup views only change what you see in VS Code. PDF shows tracked changes and omits comments. [Resolve edits in a copy](guides/review.md#accept-reject-or-reply-in-markdown) for clean output. Check font substitution warnings if lines wrap differently. [PDF layout differences](converter.md#export-to-pdf)
+Preview markup views only change what you see in VS Code. PDF shows tracked changes and omits comments. For clean output, choose [**Export to PDF with Changes Accepted**](converter.md#export-with-changes-accepted). Check font substitution warnings if lines wrap differently. [PDF layout differences](converter.md#export-to-pdf)
 
 ### I see braces instead of a number
 

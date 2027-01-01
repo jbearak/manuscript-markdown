@@ -77,6 +77,9 @@ export interface PreviewCitationOptions {
   /** The entries of the .bib file `readBibliography` gives, for a page with no
    *  popups, where they've been read already */
   entries?: Map<string, BibtexEntry>;
+  /** Whether a note only deleted text refers to cites nothing, for a page
+   *  with its changes accepted */
+  acceptChanges?: boolean;
   /** Given each .bib and .csl file the citations of the document at
    *  `docPath` may come from, there or not, on each render, so the extension
    *  can tell which changes to files to render again for. Not the files its
@@ -362,7 +365,7 @@ export function previewCitations(
     if (scanned) return scanned;
     prescans++;
     try {
-      scanned = { ...citationKeysAsExported(source, entries), readable: true };
+      scanned = { ...citationKeysAsExported(source, entries, options.acceptChanges), readable: true };
     } catch {
       scanned = { citedKeys: [], missingKeys: [], readable: false };
     }

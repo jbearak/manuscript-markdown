@@ -567,7 +567,7 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
 
 /** The LaTeX of an equation with CriticMarkup inside once every change is
  *  accepted, or rejected. */
-function equationViewLatex(parts: CriticMathPart[], accepted: boolean): string {
+export function equationViewLatex(parts: CriticMathPart[], accepted: boolean): string {
   let latex = '';
   for (const part of parts) {
     const piece = part.type === 'math' || part.type === 'highlight' ? part.content

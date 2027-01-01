@@ -174,6 +174,8 @@ export interface CliOptions {
   /** What a Markdown input exports to: --to, else --output's extension, else
    *  docx; md, the Markdown with its values filled in (see resolvedMarkdown) */
   to?: 'docx' | 'pdf' | 'html' | 'md';
+  /** Show a PDF or web page's paper with its tracked changes accepted */
+  acceptChanges?: boolean;
   /** Print the licenses of the fonts PDF export bundles */
   licenses?: boolean;
   /** Stop, writing nothing, at any value's warning (see strictValues) */
@@ -231,6 +233,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.licenses = true;
     } else if (arg === '--strict') {
       options.strict = true;
+    } else if (arg === '--accept-changes') {
+      options.acceptChanges = true;
     } else if (arg === '--word-count') {
       options.wordCount = true;
     } else if (arg === '--read-rds') {
@@ -334,6 +338,8 @@ export function parseArgs(argv: string[]): CliOptions {
     const other = options.checkPath !== undefined ? '--check' : options.to ? '--to' : options.outputPath !== undefined ? '--output' : undefined;
     if (other) throw new Error('--word-count only prints counts. Run it without ' + other);
   }
+  // Not for Word, whose reader accepts or rejects each
+  if (options.acceptChanges && (options.to === 'md' || mdExportFormat(options) === 'docx')) throw new Error('--accept-changes needs --to pdf or --to html');
   if (options.force && options.replaceTarget) throw new Error('Choose either --force or --replace-target');
   return options;
 }
@@ -376,6 +382,7 @@ Options:
   --read-rds                      Read models, and what else only R can, from .rds files by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx, .pdf or .html in place instead of --force
   --to <format>                   What Markdown exports to: docx, pdf, html, or md with values and includes filled in (default: docx, or pdf or html for an --output so named)
+  --accept-changes                Show the paper with its tracked changes accepted (MD→PDF/HTML)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --root <folder>                 Also let the paper use files in this folder, outside its project (repeatable)
@@ -881,6 +888,7 @@ async function runMdToDocx(options: CliOptions) {
     embedResolver,
     strictValues: options.strict,
     format,
+    acceptChanges: options.acceptChanges,
     file,
   });
 
@@ -913,13 +921,13 @@ async function runMdToDocx(options: CliOptions) {
   const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning) && !wordWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
-    const pdf = await convertDocxToPdf(result.docx, result.latePictures);
+    const pdf = await convertDocxToPdf(result.docx, result.latePictures, options.acceptChanges);
     writeExport(pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else if (format === 'html') {
     const { convertMdToHtml } = await import('./html-export');
     const page = convertMdToHtml(markdown, {
-      documentPath: path.resolve(options.inputPath), bibtex, entries: result.entries, cslCacheDir: options.cslCacheDir, colors: options.colors, embedResolver,
+      documentPath: path.resolve(options.inputPath), bibtex, entries: result.entries, cslCacheDir: options.cslCacheDir, colors: options.colors, embedResolver, acceptChanges: options.acceptChanges,
     });
     writeExport(new TextEncoder().encode(page.html));
     for (const warning of page.warnings) warnings.push(warning);

@@ -236,11 +236,20 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       const items = packageJson.contributes?.menus?.['markdown.preview.exportDocx'] || [];
       expect(items.map((e: any) => e.command ?? e.submenu)).toEqual([
         'manuscript-markdown.exportToWord',
-        'manuscript-markdown.exportToWordWithTemplate',
         'manuscript-markdown.exportToPdf',
-        'manuscript-markdown.exportToPdfWithTemplate',
         'manuscript-markdown.exportToHtml',
+        'markdown.exportMore',
       ]);
+    });
+
+    it('keeps the less common exports in one submenu of each menu that exports', () => {
+      const { menus, commands } = loadPackageJson().contributes;
+      for (const menuId of ['markdown.exportDocx', 'markdown.preview.exportDocx', 'explorer/context']) {
+        const exports = menus[menuId].map((e: any) => e.command ?? e.submenu).filter((id: string) => /export(?:To|More)/.test(id));
+        expect({ menuId, exports }).toEqual({ menuId, exports: ['manuscript-markdown.exportToWord', 'manuscript-markdown.exportToPdf', 'manuscript-markdown.exportToHtml', 'markdown.exportMore'] });
+      }
+      const titles = menus['markdown.exportMore'].map((e: any) => commands.find((c: any) => c.command === e.command)?.title);
+      expect(titles).toEqual(['Export to Word with Template', 'Export to PDF with Template', 'Export to PDF with Changes Accepted', 'Export to HTML with Changes Accepted']);
     });
 
     it('offers in the Markdown editor and preview title bars what the .bib file\'s Bibliography menu offers', () => {
