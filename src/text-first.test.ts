@@ -87,6 +87,15 @@ describe('no paragraph of a Word file starts with a bookmark', () => {
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('So ' + paper);
   });
 
+  // As where someone joins two such paragraphs, and deletes the first one's text after its link
+  it('with two such characters\' marks after one of them', async () => {
+    const paper = '[Smith](https://e.com "A title") wrote.\n\nAfter.\n', zip = await exported(paper), xml = await zip.file(PARTS[0])!.async('string');
+    const now = xml.replace(/<w:bookmarkStart w:id="(\d+)" w:name="_MdStart_\1"\/><w:bookmarkEnd w:id="\1"\/>/, '$&<w:bookmarkStart w:id="900" w:name="_MdStart_900"/><w:bookmarkEnd w:id="900"/>');
+    expect(now).not.toBe(xml);
+    zip.file(PARTS[0], now);
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(paper);
+  });
+
   // LibreOffice puts a bookmark before a link in the link, and names those in notes otherwise
   it('with a link at its start that LibreOffice saved', async () => {
     const paper = '[Smith](https://e.com "A title") wrote.\n', zip = await exported(paper), xml = await zip.file(PARTS[0])!.async('string');

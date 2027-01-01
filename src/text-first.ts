@@ -125,32 +125,41 @@ export function putBackStarts(nodes: XmlNode[]): void {
   }
 }
 
+/** Gives `run`, of `siblings`, other children, or takes it out where they show
+ *  nothing. It stays the same node, as marks before others can be after it. */
+function refill(run: XmlNode, siblings: XmlNode[], children: XmlNode[]): void {
+  const at = siblings.indexOf(run);
+  run['w:r'] = children;
+  if (!holdsMore(children) && at !== -1) siblings.splice(at, 1);
+}
+
 function putBack(paragraph: XmlNode[], { marks, siblings, top, last, space }: Found): void {
   const isAdded = isStartMark(nameOf(marks[0])), ids = new Set(marks.map(idOf));
   let at = paragraph.indexOf(last?.top ?? top);
   const rest = siblings.filter(node => !marks.includes(node) && !(node['w:bookmarkEnd'] !== undefined && ids.has(idOf(node))));
   spliceAll(siblings, 0, siblings.length, rest);
   if (isAdded) {
-    // The one right before, but for text someone typed between
-    if (!space) return;
-    const held = [...asXmlNodes(space.run['w:r'])], k = held.map(child => textOf(child).includes(SPACE)).lastIndexOf(true), text = textOf(held[k]), from = text.lastIndexOf(SPACE);
-    const left = text.slice(0, from) + text.slice(from + SPACE.length);
+    // The one right before, but for text someone typed between, unless another
+    // mark took it, as where someone joined two paragraphs and deleted the other's
+    const held = [...asXmlNodes(space?.run['w:r'])], k = held.map(child => textOf(child).includes(SPACE)).lastIndexOf(true);
+    if (!space || k === -1) return;
+    const text = textOf(held[k]), from = text.lastIndexOf(SPACE), left = text.slice(0, from) + text.slice(from + SPACE.length);
     spliceAll(held, k, 1, left ? [{ [held[k]['w:t'] === undefined ? 'w:delText' : 'w:t']: [{ '#text': left }] }] : []);
-    spliceAll(space.siblings, space.siblings.indexOf(space.run), 1, holdsMore(held) ? [{ ...space.run, 'w:r': held }] : []);
+    refill(space.run, space.siblings, held);
     return;
   }
   // Not in a change, as one that deletes that character
-  if (last?.siblings === paragraph) {
-    const { run } = last, held = asXmlNodes(run['w:r']), value = textOf(held[held.length - 1]), from = lastCharacter(value), character = value.slice(from);
-    const kept = from > 0 ? [...held.slice(0, -1), { 'w:t': [{ '#text': value.slice(0, from) }] }] : held.slice(0, -1), before = holdsMore(kept) ? [{ ...run, 'w:r': kept }] : [];
+  const held = asXmlNodes(last?.run['w:r']), value = textOf(held[held.length - 1]);
+  if (last?.siblings === paragraph && value && paragraph.includes(last.run)) {
+    const { run } = last, from = lastCharacter(value), character = value.slice(from);
     at = paragraph.indexOf(run);
-    spliceAll(paragraph, at, 1, before);
-    at += before.length;
+    refill(run, paragraph, from > 0 ? [...held.slice(0, -1), { 'w:t': [{ '#text': value.slice(0, from) }] }] : held.slice(0, -1));
+    if (paragraph[at] === run) at++;
     // In one run with the rest of the text, as before, where it's alike
     const next = paragraph[at], after = asXmlNodes(next?.['w:r']), properties = propertiesOf(after), text = after[properties.length];
     const isAlike = text?.['w:t'] !== undefined && JSON.stringify(properties.flatMap(child => asXmlNodes(child['w:rPr']))) === JSON.stringify(propertiesOf(held).flatMap(child => asXmlNodes(child['w:rPr'])));
-    const shown = isAlike ? { ...next, 'w:r': [...properties, { 'w:t': [{ '#text': character + textOf(text) }] }, ...after.slice(properties.length + 1)] } : { ...run, 'w:r': [...propertiesOf(held), { 'w:t': [{ '#text': character }] }] };
-    spliceAll(paragraph, at, isAlike ? 1 : 0, [shown]);
+    if (isAlike) next['w:r'] = [...properties, { 'w:t': [{ '#text': character + textOf(text) }] }, ...after.slice(properties.length + 1)];
+    else spliceAll(paragraph, at, 0, [{ ...run, 'w:r': [...propertiesOf(held), { 'w:t': [{ '#text': character }] }] }]);
     while (at > 0 && paragraph[at - 1]['w:commentRangeStart'] !== undefined) at--;
   }
   const back = (isOwn: boolean) => marks.filter(mark => isOwnMark(nameOf(mark)) === isOwn).flatMap(mark => [
