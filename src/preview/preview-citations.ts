@@ -520,6 +520,8 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
 }
 
 const linkFinder = new LinkFinder();
+// What may come before a DOI in an address, its letters in either case, as the DOI's own are not
+const DOI_ADDRESS = '(?:(?:https?:\\/\\/)?(?:dx\\.)?doi\\.org\\/)?'.replace(/(?<!\\)[a-z]/g, letter => '[' + letter + letter.toUpperCase() + ']');
 
 /** An entry's HTML for a reader: each DOI and URL in it a link, and, on a line
  *  of its own, each the style leaves out. All as text in a link's text, which
@@ -554,7 +556,7 @@ function readerEntryHtml(html: string, entry: BibtexEntry, inLink: boolean): str
   // Its own before any other, as a DOI may hold what ends a URL in text, as a
   // <, and the longest first, as a URL may hold the DOI
   const own = [...known].sort((a, b) => b.text.length - a.text.length);
-  const ownRe = own.length ? new RegExp(own.map(({ text }) => (text === doi ? '(?:(?:https?:\\/\\/)?(?:dx\\.)?doi\\.org\\/)?' : '') + escapeRegex(text)).join('|'), 'g') : undefined;
+  const ownRe = own.length ? new RegExp(own.map(({ text }) => (text === doi ? DOI_ADDRESS : '') + escapeRegex(text)).join('|'), 'g') : undefined;
   const linked = (text: string): string => {
     let out = '';
     let at = 0;

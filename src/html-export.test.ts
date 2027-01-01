@@ -185,6 +185,8 @@ describe('HTML export', () => {
     const links = [...document.querySelectorAll('.manuscript-markdown-citation-popup a')];
     expect(links).toHaveLength(20_001);
     expect(links.filter(link => link.textContent === link.getAttribute('href')).map(link => link.textContent)).toEqual(['https://example.com/doi/10.1000/abc']);
+    const doi = page('---\ncsl: vancouver\n---\n\n[@x]', { bibtex: '@misc{x, title = {T}, doi = {10.1000/abc}, url = {HTTPS://DOI.org/10.1000/abc}}' }).document;
+    expect([...doi.querySelectorAll('.manuscript-markdown-citation-popup a')].map(link => [link.textContent, link.getAttribute('href')])).toEqual([['HTTPS://DOI.org/10.1000/abc', 'https://doi.org/10.1000/abc']]);
   });
 
   it('embeds local images, at the size given, and leaves the web\'s where they are', () => {
