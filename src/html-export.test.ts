@@ -148,9 +148,45 @@ describe('HTML export', () => {
     const bibtex = '@article{a1, author = {Smith, Ann}, title = {Rates}, year = {2020}, journal = {J}, file = {private.pdf:/home/ann/private.pdf:application/pdf}}';
     const resolver = { readFile: (file: string) => fs.existsSync(file) ? new Uint8Array(fs.readFileSync(file)) : null, resolveRelative: (from: string, to: string) => path.resolve(path.dirname(from), to) };
     const { html, document } = page('---\nvalues: private.yml\n---\n\nIt was {{< var rate >}} [@a1].', { bibtex, embedResolver: resolver });
+    document.querySelector('.manuscript-markdown-citation-popup')!.remove();
     expect(document.querySelector('main > p')!.textContent).toBe('It was 41.2 (Smith, 2020).');
     expect(document.querySelector('.csl-entry')!.textContent).toContain('Rates');
     expect(html).not.toContain('private');
+  });
+
+  it('holds each citation\'s entries for a hover, with their DOIs and URLs as links, and no key or file', () => {
+    const bibtex = '@article{key1, author = {Smith, Ann}, title = {Rates \\& risks}, year = {2020}, journal = {J}, doi = {10.1002/(SICI)1097<1::AID>3.0}, url = {https://example.com/a?b=1&c=(2)}, file = {private.pdf}}\n'
+      + '@misc{key2, author = {Web, Will}, title = {Page}, year = {2021}, url = {https://example.com/p}}\n@article{key3, file = {private.pdf}}\n@misc{key4, author = {Doe, D}, title = {T}, year = {2022}, doi = {10.1000/a}, url = {https://doi.org/10.1000/A}}\n@misc{key5, author = {Roe, R}, title = {U}, year = {2023}, doi = {10.1002/b%3C1}}';
+    for (const csl of ['apa', 'bmj', 'nature']) {
+      const { document } = page('---\ncsl: ' + csl + '\n---\n\nA [@key1; @key2; @none]. B [@none]. C [see [@key2]](https://example.com/c). D [@key4]. E <a href="https://example.com/e">[@key2]</a>.\n\n<a href="https://example.com/f">\n\nF [@key2]\n\n</a>\n\n<div title="<a>"></div>\n\nG [@key5].', { bibtex });
+      const [all, missing, inLink, doi, inHtmlLink, inLinkAround, encoded] = [...document.querySelectorAll('.manuscript-markdown-citation')];
+      const popup = all.querySelector('.manuscript-markdown-citation-popup')!;
+      // Nature's writes an unpaginated article's DOI twice
+      const hrefs = (element: Element) => [...new Set([...element.querySelectorAll('a')].map(link => link.getAttribute('href')))];
+      expect(hrefs(popup), csl).toEqual(['https://doi.org/10.1002/(SICI)1097%3C1::AID%3E3.0', 'https://example.com/a?b=1&c=(2)', 'https://example.com/p']);
+      expect(popup.textContent).toMatch(/Rates & risks.*10\.1002\/\(SICI\)1097(?:<|%3C)1::AID(?:>|%3E)3\.0.*Web.*example\.com\/p/is);
+      expect(popup.textContent).not.toMatch(/key\d|none|private|Open|Finder/);
+      expect(popup.hasAttribute('hidden') && all.getAttribute('tabindex') === '0').toBe(true);
+      expect(missing.querySelector('.manuscript-markdown-citation-popup')).toBeNull();
+      // A link's text holds no link
+      for (const cited of [inLink, inHtmlLink, inLinkAround]) {
+        expect(cited.querySelector('.manuscript-markdown-citation-popup')!.textContent).toContain('https://example.com/p');
+        expect(hrefs(cited)).toEqual([]);
+        expect(cited.hasAttribute('tabindex')).toBe(false);
+      }
+      expect(hrefs(encoded), csl).toEqual(['https://doi.org/10.1002/b%3C1']);
+      expect(hrefs(doi), csl).toEqual(['https://doi.org/10.1000/a']);
+    }
+  });
+
+  it('links an entry\'s address each time it has it, and not the DOI in its URL', () => {
+    const bibtex = '@misc{x, title = {' + '10.1000/abc '.repeat(20_000) + '}, doi = {10.1000/abc}, url = {https://example.com/doi/10.1000/abc}}';
+    const { document } = page('---\ncsl: vancouver\n---\n\n[@x]', { bibtex });
+    const links = [...document.querySelectorAll('.manuscript-markdown-citation-popup a')];
+    expect(links).toHaveLength(20_001);
+    expect(links.filter(link => link.textContent === link.getAttribute('href')).map(link => link.textContent)).toEqual(['https://example.com/doi/10.1000/abc']);
+    const doi = page('---\ncsl: vancouver\n---\n\n[@x]', { bibtex: '@misc{x, title = {T}, doi = {10.1000/abc}, url = {HTTPS://DOI.org/10.1000/abc}}' }).document;
+    expect([...doi.querySelectorAll('.manuscript-markdown-citation-popup a')].map(link => [link.textContent, link.getAttribute('href')])).toEqual([['HTTPS://DOI.org/10.1000/abc', 'https://doi.org/10.1000/abc']]);
   });
 
   it('embeds local images, at the size given, and leaves the web\'s where they are', () => {

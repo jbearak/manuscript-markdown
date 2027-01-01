@@ -8,14 +8,16 @@
 //
 // - Comments, Word's and HTML's alike, are for the authors, so the page holds
 //   none, nor what the preview keeps for its popups: a citation's place in
-//   the .bib file, or a value's in its file.
+//   the .bib file and its attached files, or a value's in its file. A
+//   citation's popup has its entries alone (see readerEntryHtml in
+//   preview/preview-citations.ts).
 // - Its images are in it, those export may embed (see paper-images.ts).
 // - Its equations are those Word gets, as MathML (see html/mathml.ts), where
 //   VS Code's preview has KaTeX of its own.
 // - It runs no script: a Content-Security-Policy refuses any that raw HTML in
 //   the Markdown brings, which can come from someone else's Word file.
 //   So the way back from a figure, a table or a note is links and CSS alone (see
-//   returnLinks).
+//   returnLinks), and a citation's popup CSS.
 
 import { Markdown, Token, type StateBlock, type StateCore, type StateInline } from './markdown';
 import type { BibtexEntry } from './bibtex-parser';
@@ -520,7 +522,7 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
   md.manuscriptDocumentPath = options.documentPath;
   md.manuscriptCitationOptions = {
     cslCacheDir: options.cslCacheDir,
-    popups: false,
+    forReaders: true,
     readBibliography: () => options.bibtex === undefined ? undefined : { path: 'references.bib', text: options.bibtex },
     entries: options.entries,
     acceptChanges: options.acceptChanges,

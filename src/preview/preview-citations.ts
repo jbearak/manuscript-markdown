@@ -9,6 +9,10 @@
 // script shows on hover (media/manuscript-markdown-preview.js): each key's
 // bibliography entry and a link to the key's line in the .bib file, with
 // the one-based line in the #L fragment.
+//
+// HTML export's page is for readers, so its popups have neither keys nor
+// files, only each entry with its DOI and URL as links. It runs no script:
+// its CSS shows them (html/styles.ts).
 
 import { existsSync, statSync } from 'fs';
 import { LruCache } from '../lru-cache';
@@ -16,14 +20,17 @@ import { isForeignNetworkPath } from '../network-path';
 import { readRegularFileSync } from '../regular-file';
 import { dirname, relative, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
-import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
+import { bareDoi, bareUrl, parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
   bibliographyShown, citationShown, citationShownWithin, citationStyleFiles, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote,
   type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
+import { decodeHtmlCharacterReferences } from '../html-entities';
+import { LinkFinder } from '../markdown/link-finder';
 import { parseFrontmatter } from '../frontmatter';
+import { escapeRegex } from '../frontmatter-settings';
 import { citationKeysAsExported, missingKeyNoteLines } from '../md-to-docx';
 import { getOutputBasePath } from '../output-conflicts';
 import { fileEntryDisplayName, getAccessLinksForEntry, getFileEntriesForEntry, resolveFileEntryPath } from '../lsp/citekey-language';
@@ -59,9 +66,9 @@ export function bibliographyActionUri(uriBase: string, action: BibliographyActio
 
 /** What the extension gives the preview to find a document's citations */
 export interface PreviewCitationOptions {
-  /** false for a page with no popups, as HTML export's, which would hold
-   *  the paths of the author's files */
-  popups?: boolean;
+  /** Whether the page is for readers, as HTML export's, whose popups show
+   *  no keys nor the author's files */
+  forReaders?: boolean;
   /** The .bib file's commands each popup offers; none where omitted */
   bibliographyActions?: PreviewBibliographyActions;
   /** Whether an entry's attached file is there, for its popup; by default,
@@ -74,8 +81,8 @@ export interface PreviewCitationOptions {
   /** Reads the .bib file of the document at `docPath`; by default, as
    *  export finds it (see readBibliographyFile) */
   readBibliography?: (docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined) => PreviewBibliographyFile | undefined;
-  /** The entries of the .bib file `readBibliography` gives, for a page with no
-   *  popups, where they've been read already */
+  /** The entries of the .bib file `readBibliography` gives, for a page for
+   *  readers, where they've been read already */
   entries?: Map<string, BibtexEntry>;
   /** Whether a note only deleted text refers to cites nothing, for a page
    *  with its changes accepted */
@@ -97,8 +104,8 @@ export interface PreviewCitations {
   bibHref?: string;
   /** The document's folder, which a link's href is relative to */
   docDir?: string;
-  /** Whether each citation holds a popup */
-  popups: boolean;
+  /** Whether the page is for readers (see PreviewCitationOptions) */
+  forReaders: boolean;
   /** The .bib file's commands each popup offers */
   actions?: PreviewBibliographyActions;
   /** Whether an entry's attached file is there (see PreviewCitationOptions) */
@@ -334,7 +341,7 @@ export function previewCitations(
   // document with none has nothing to show, and the preview reads it no
   // further. Embedded Markdown is already part of the source.
   const none = (noteLines: Set<number>): PreviewCitations =>
-    ({ popups: false, entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
+    ({ forReaders: false, entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
   if (!source.includes('@')) return none(new Set());
   const { metadata, body } = parseFrontmatter(source);
   const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
@@ -350,7 +357,7 @@ export function previewCitations(
     if (metadata.csl) for (const path of citationStyleFiles(metadata.csl, { sourceDir: dirname(docPath), cslCacheDir: options.cslCacheDir })) options.onFile(path, docPath);
   }
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
-  // Without each key's line, which only a popup shows
+  // Without each key's line, which only the preview's popups show
   const { entries, keyLines } = file && options.entries ? { entries: options.entries, keyLines: new Map<string, number>() }
     : file ? parsedBibliography(file) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
   // As export: a style only where there's a .bib file, APA where the
@@ -433,7 +440,7 @@ export function previewCitations(
     bibPath: file?.path,
     bibHref: file && docPath ? fileHref(dirname(docPath), file.path, options.bibliographyActions) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
-    popups: options.popups !== false,
+    forReaders: !!options.forReaders,
     actions: options.bibliographyActions,
     attachmentThere: options.attachmentThere,
     keyLines,
@@ -461,12 +468,12 @@ function inline(html: string): string {
 }
 
 /** An entry's author, year and title as the .bib file gives them */
-function recordText(entry: BibtexEntry): string {
+function recordText(entry: BibtexEntry): string | undefined {
   const field = (name: string) => entry.fields.get(name)?.replace(/\s+/g, ' ').trim();
   const who = field('author') ?? field('editor') ?? field('institution');
   const year = field('year') ?? field('date');
   const title = field('title');
-  return [who && (year ? who + ' (' + year + ')' : who) || year, title].filter(Boolean).join('. ') || '@' + entry.key;
+  return [who && (year ? who + ' (' + year + ')' : who) || year, title].filter(Boolean).join('. ') || undefined;
 }
 
 // After an extension host restart an existing preview still intercepts
@@ -512,6 +519,68 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
     + files.map(row => '<span class="manuscript-markdown-citation-file">' + row + '</span>').join('') + '</span>';
 }
 
+const linkFinder = new LinkFinder();
+// What may come before a DOI in an address, its letters in either case, as the DOI's own are not
+const DOI_ADDRESS = '(?:(?:https?:\\/\\/)?(?:dx\\.)?doi\\.org\\/)?'.replace(/(?<!\\)[a-z]/g, letter => '[' + letter + letter.toUpperCase() + ']');
+
+/** An entry's HTML for a reader: each DOI and URL in it a link, and, on a line
+ *  of its own, each the style leaves out. All as text in a link's text, which
+ *  can't hold another. */
+function readerEntryHtml(html: string, entry: BibtexEntry, inLink: boolean): string {
+  // The links it has, in lower case, as a DOI is the same in any
+  const has = new Set<string>();
+  const link = (href: string, text: string) => {
+    has.add(href.toLowerCase());
+    return inLink ? escapeHtmlText(text) : '<a href="' + escapeHtmlAttr(href) + '">' + escapeHtmlText(text) + '</a>';
+  };
+  const doi = bareDoi(entry.fields.get('doi'));
+  const url = getAccessLinksForEntry(entry).some(({ fieldName }) => fieldName === 'url') ? bareUrl(entry.fields.get('url')) : undefined;
+  const isDoiUrl = !!doi && !!url && decodeURIComponentSafe(url).toLowerCase().endsWith('doi.org/' + doi.toLowerCase());
+  // As a style writes a DOI's, without encoding again what the .bib file has so
+  const doiHref = doi && 'https://doi.org/' + doi.split(/(%[0-9A-Fa-f]{2})/).map((part, i) => i % 2 ? part : encodeURI(part).replace(/[?#]/g, encodeURIComponent)).join('');
+  const known = [
+    ...doi ? [{ text: doi, href: doiHref!, shown: 'https://doi.org/' + doi }] : [],
+    ...url && !isDoiUrl ? [{ text: url, href: url, shown: url }] : [],
+  ];
+  // Any other URL in the entry, as in its title
+  const otherLinks = (text: string): string => {
+    let out = '';
+    let at = 0;
+    for (const found of linkFinder.match(text) ?? []) {
+      if (!/^https?:$/.test(found.schema)) continue;
+      out += escapeHtmlText(text.slice(at, found.index)) + link(found.url, found.raw);
+      at = found.lastIndex;
+    }
+    return out + escapeHtmlText(text.slice(at));
+  };
+  // Its own before any other, as a DOI may hold what ends a URL in text, as a
+  // <, and the longest first, as a URL may hold the DOI
+  const own = [...known].sort((a, b) => b.text.length - a.text.length);
+  const ownRe = own.length ? new RegExp(own.map(({ text }) => (text === doi ? DOI_ADDRESS : '') + escapeRegex(text)).join('|'), 'g') : undefined;
+  const linked = (text: string): string => {
+    let out = '';
+    let at = 0;
+    for (const found of ownRe ? text.matchAll(ownRe) : []) {
+      const { href } = own.find(({ text }) => found[0].endsWith(text))!;
+      out += otherLinks(text.slice(at, found.index)) + link(href, found[0]);
+      at = found.index + found[0].length;
+    }
+    return out + otherLinks(text.slice(at));
+  };
+  const entryHtml = html.split(/(<[^>]*>)/).map(part => part.startsWith('<') ? part : linked(decodeHtmlCharacterReferences(part))).join('');
+  const rest = known.filter(({ href }) => !has.has(href.toLowerCase()));
+  return '<span class="manuscript-markdown-citation-entry">' + entryHtml + '</span>'
+    + rest.map(({ href, shown }) => '<span class="manuscript-markdown-citation-access">' + link(href, shown) + '</span>').join('');
+}
+
+function decodeURIComponentSafe(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
 /** The most characters all of a document's citation popups may take. Each
  *  citation holds a copy of each of its entries, so one long entry (a .bib
  *  may be 64 MB) cited thousands of times would write gigabytes; a citation
@@ -519,8 +588,8 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
 export const MAX_DOCUMENT_POPUP_CHARS = 16_000_000;
 
 /** What one render's popups share: each key's item, made once, as each
- *  looks for its entry's attached files, and the characters popups may
- *  still take (MAX_DOCUMENT_POPUP_CHARS) */
+ *  looks for its entry's attached files, apart for a link's text, and the
+ *  characters popups may still take (MAX_DOCUMENT_POPUP_CHARS) */
 export interface CitationPopups {
   items: Map<string, string>;
   left: number;
@@ -534,15 +603,22 @@ export function citationPopups(): CitationPopups {
 
 /** The popup of a citation of `keys` (see the module's comment), or none
  *  where it would take more than `popups` has left */
-function popupHtml(keys: string[], citations: PreviewCitations, popups: CitationPopups): string {
+function popupHtml(keys: string[], citations: PreviewCitations, popups: CitationPopups, inLink: boolean): string {
   const bibName = citations.bibPath ? citations.bibPath.split(/[\\/]/).pop()! : undefined;
   const item = (key: string): string => {
-    let made = popups.items.get(key);
+    const kept = (citations.forReaders && inLink ? '\0' : '') + key;
+    let made = popups.items.get(kept);
     if (made === undefined) {
-      made = itemHtml(key);
-      popups.items.set(key, made);
+      made = citations.forReaders ? readerItemHtml(key) : itemHtml(key);
+      popups.items.set(kept, made);
     }
     return made;
+  };
+  // Nothing of a missing one, whose key the text shows
+  const readerItemHtml = (key: string): string => {
+    const entry = citations.entries.get(key);
+    const html = entry && (citations.entryHtml.get(key) ?? escapeHtmlText(recordText(entry) ?? ''));
+    return html ? '<span class="manuscript-markdown-citation-item">' + readerEntryHtml(inline(html), entry, inLink) + '</span>' : '';
   };
   const itemHtml = (key: string): string => {
     const entry = citations.entryHtml.get(key);
@@ -552,7 +628,7 @@ function popupHtml(keys: string[], citations: PreviewCitations, popups: Citation
       ? '<span class="manuscript-markdown-citation-entry">' + inline(entry) + '</span>'
       : found
         // No style, or one that lists no entry: the .bib file's record
-        ? '<span class="manuscript-markdown-citation-entry">' + escapeHtmlText(recordText(citations.entries.get(key)!)) + '</span>'
+        ? '<span class="manuscript-markdown-citation-entry">' + escapeHtmlText(recordText(citations.entries.get(key)!) ?? '@' + key) + '</span>'
         : '<span class="manuscript-markdown-citation-entry manuscript-markdown-citation-entry-missing">' + escapeHtmlText(missingKeyNote(key)) + '</span>';
     const source = found && citations.bibHref && line !== undefined
       // A span, not a link, where the citation is, which may be in a link's
@@ -564,8 +640,10 @@ function popupHtml(keys: string[], citations: PreviewCitations, popups: Citation
     const links = found ? entryLinksHtml(citations.entries.get(key)!, citations) : '';
     return '<span class="manuscript-markdown-citation-item">' + text + source + links + '</span>';
   };
-  const items = [...new Set(keys)].map(item);
-  const open = '<span class="manuscript-markdown-citation-popup" aria-hidden="true">';
+  const items = [...new Set(keys)].map(item).filter(Boolean);
+  if (!items.length) return '';
+  // Hidden by its attribute in a page for readers, for one that drops its CSS
+  const open = '<span class="manuscript-markdown-citation-popup" ' + (citations.forReaders ? 'hidden' : 'aria-hidden="true"') + '>';
   const length = items.reduce((n, html) => n + html.length, open.length + '</span>'.length);
   if (length > popups.left) return '';
   popups.left -= length;
@@ -573,8 +651,8 @@ function popupHtml(keys: string[], citations: PreviewCitations, popups: Citation
 }
 
 /** A citation's HTML: what the engine shows of it (see citationShown), as
- *  Word shows it, with its popup */
-export function citationHtml(cluster: CitationCluster, citations: PreviewCitations, popups: CitationPopups = citationPopups()): string {
+ *  Word shows it, with its popup. `inLink` is whether it's in a link's text. */
+export function citationHtml(cluster: CitationCluster, citations: PreviewCitations, popups: CitationPopups = citationPopups(), inLink = false): string {
   const field = popups.text.left === 0 ? citationShown(cluster, citations.entries, undefined, true) : citations.shown(cluster);
   const shown = citationShownWithin(field, popups.text);
   let html = shown.fieldHtml ?? '';
@@ -582,7 +660,10 @@ export function citationHtml(cluster: CitationCluster, citations: PreviewCitatio
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);
   const keys = cluster.keys ?? [];
   if (keys.length === 0) return html;
-  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + (citations.popups ? popupHtml(keys, citations, popups) : '') + '</span>';
+  const popup = popupHtml(keys, citations, popups, inLink);
+  // Within reach of the keyboard and a touch, where no script shows the popup
+  const focus = citations.forReaders && popup && !inLink ? ' tabindex="0"' : '';
+  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '"' + focus + '>' + html + popup + '</span>';
 }
 
 /** The bibliography's HTML, as export writes it: its entries, where the
