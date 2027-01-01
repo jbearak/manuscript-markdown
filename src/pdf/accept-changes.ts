@@ -38,11 +38,15 @@ function isDeletedWhole(node: XmlNode): boolean {
 const markIsDeleted = (paragraph: XmlNode) => !!child(child(child(paragraph, 'pPr'), 'rPr'), 'del');
 const endsSection = (paragraph: XmlNode) => !!child(child(paragraph, 'pPr'), 'sectPr');
 
+const textOf = (node: XmlNode | undefined) => node ? childrenOf(node).map(n => String(n['#text'] ?? '')).join('') : '';
+/** The text of a task's box, a run of its own before the item's text */
+const TASK_BOX = /^[☐☒] $/;
+
 /** Whether `node` shows anything, and not only spaces, a field's parts or a
  *  task's box */
 function shows(node: XmlNode): boolean {
   switch (local(node)) {
-    case 't': return childrenOf(node).some(n => isText(n) && /[^\s☐☒]/.test(String(n['#text'])));
+    case 't': return /\S/.test(textOf(node)) && !TASK_BOX.test(textOf(node));
     case 'sym': case 'noBreakHyphen': case 'drawing': case 'pict': case 'object': case 'pgNum':
     case 'footnoteReference': case 'endnoteReference': case 'footnoteRef': case 'endnoteRef': return true;
     case 'br': return /^(?:page|column)$/.test(Object.values(node[':@'] ?? {}).join());
@@ -54,24 +58,22 @@ function shows(node: XmlNode): boolean {
   return !isText(node) && childrenOf(node).some(shows);
 }
 
-/** Whether a paragraph of properties `pPr` is a list's item */
-const isItem = (pPr: XmlNode | undefined) => !/^0?$/.test(val(child(child(pPr, 'numPr'), 'numId')) ?? '');
+/** Whether a paragraph starts a list's item, by its number or its task's box */
+const startsItem = (paragraph: XmlNode) => !/^0?$/.test(val(child(child(child(paragraph, 'pPr'), 'numPr'), 'numId')) ?? '')
+  || TASK_BOX.test(textOf(child(child(paragraph, 'r'), 't')));
 
 /** Whether `second`'s text goes on in `first`, whose mark is deleted, as the
  *  preview joins two: paragraphs of text in the same place. Not a heading, a
  *  caption or a list's next item. */
 function joins(first: XmlNode, second: XmlNode): boolean {
-  const [a, b] = [first, second].map(paragraph => child(paragraph, 'pPr'));
-  const [style, next] = [a, b].map(pPr => val(child(pPr, 'pStyle')) ?? '');
-  if (endsSection(first) || isItem(b) || /^Heading\d$/.test(style)) return false;
-  return next === (isItem(a) ? 'ManuscriptListContinuation' : style);
+  const [style, next] = [first, second].map(paragraph => val(child(child(paragraph, 'pPr'), 'pStyle')) ?? '');
+  if (endsSection(first) || startsItem(second) || /^Heading\d$/.test(style)) return false;
+  return next === (startsItem(first) ? 'ManuscriptListContinuation' : style);
 }
 
-/** Give `first` the text of `second`, its mark, and its section's end */
+/** Give `first` the text of `second`, and its section's end */
 function join(first: XmlNode, second: XmlNode): void {
   const [a, b] = [first, second].map(paragraph => child(paragraph, 'pPr'));
-  const rPr = child(a, 'rPr');
-  if (rPr && !markIsDeleted(second)) setChildren(rPr, childrenOf(rPr).filter(n => !isDeletion(n)));
   const sectPr = child(b, 'sectPr');
   if (sectPr) childrenOf(a!).push(sectPr);
   pushAll(childrenOf(first), childrenOf(second).filter(n => n !== b));
@@ -102,10 +104,9 @@ export function acceptChanges(node: XmlNode): boolean {
   // Those of `kept` that lost some of what they held
   const lost = new Set<XmlNode>();
   let loses = false;
-  // Whether a list's item lost its first paragraph, so it starts with its next
-  const startsItem = (p: XmlNode) => lost.has(p) && isItem(child(p, 'pPr')) && !shows(p);
-  // The paragraph right before
+  // The paragraph right before, and whether the mark that ends it is deleted
   let paragraph: XmlNode | undefined;
+  let goesOn = false;
   for (const c of childrenOf(node)) {
     if (isText(c)) {
       kept.push(c);
@@ -123,9 +124,12 @@ export function acceptChanges(node: XmlNode): boolean {
       continue;
     }
     if (local(c) === 'p') {
-      if (paragraph && (markIsDeleted(paragraph) || startsItem(paragraph)) && joins(paragraph, c)) {
-        join(paragraph, c);
-        lost.add(paragraph);
+      // Or an item lost its first paragraph, and starts with its next
+      const joined = paragraph && (goesOn || startsItem(paragraph) && lost.has(paragraph) && !shows(paragraph)) && joins(paragraph, c) ? paragraph : undefined;
+      goesOn = markIsDeleted(c);
+      if (joined) {
+        join(joined, c);
+        lost.add(joined);
         continue;
       }
       paragraph = c;
