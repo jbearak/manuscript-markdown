@@ -97,6 +97,12 @@ In VS Code, keep the parent open to get figure and table label suggestions and r
 
 To count the whole paper, open `paper.md` and clear any selection. The status bar counts each included Markdown section where it appears, including nested sections and unsaved edits. It skips each file’s YAML. Hover over the count to see the words in each section. Click it to see the total with changes accepted and comments left out. When you select text, the count covers just that selection.
 
+To leave a section out of the count, such as an abstract or appendix, add `word-count=false`. The section still appears in the preview and exports.
+
+```markdown
+<!-- include: appendix.md word-count=false -->
+```
+
 `<!-- embed: intro.md -->` and Quarto's `{{< include intro.md >}}` do the same thing as `<!-- include: intro.md -->`. To take just the tables from a Markdown file, use `<!-- embed: parts/results.md tables-only=true -->`.
 
 ### Bringing Word edits back

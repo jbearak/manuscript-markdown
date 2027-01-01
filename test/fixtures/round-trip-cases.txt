@@ -923,6 +923,7 @@ x {{< video https://e.com >}} y
 {{< pagebreak >}}
 a\n\n{{< pagebreak >}}\n\nb
 a\n\n{{< include x.qmd >}}\n\nb
+a\n\n<!-- include: x.md word-count=false -->\n\nb
 x {{a}} {b} {.c} [a]{.d}
 ::: {.callout-note}\na\n:::
 {{< include x.qmd >}}\n\n<!-- include: x.qmd -->\n\n{{<include y.md>}}\na\n\n{{< include z.csv >}}

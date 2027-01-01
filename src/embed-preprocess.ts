@@ -81,6 +81,8 @@ export interface EmbedDirective {
   tablesOnly?: boolean;
   /** Whether an Excel table keeps its cells' bold, italics and the like */
   textFormatting?: boolean;
+  /** False where a word count leaves a Markdown section out, and those it includes */
+  wordCount?: boolean;
 }
 
 /** The most bytes an embedded file may have, which is read whole: more than
@@ -307,6 +309,8 @@ export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName:
       result.tablesOnly = value.toLowerCase() === 'true';
     } else if (key === 'text-formatting') {
       result.textFormatting = value.toLowerCase() !== 'false';
+    } else if (key === 'word-count') {
+      result.wordCount = value.toLowerCase() !== 'false';
     }
   }
   return result;
@@ -1020,7 +1024,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       }
       const { directive, startCol, source: comment, note } = embeds[next++];
       const full = isMarkdownEmbed(directive);
-      if ((options?.markdownOnly || options?.wordCount) && !full) {
+      // A count leaves the directive out too (see uncounted-text.ts)
+      if ((options?.markdownOnly || options?.wordCount) && !full || options?.wordCount && directive.wordCount === false) {
         push(indent + lines[i], from);
         continue;
       }

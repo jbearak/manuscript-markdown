@@ -31,7 +31,7 @@ Preview the manuscript. Look for two columns and two gardens. Change `24` in the
 `include:`, `embed:` and Quarto's `{{< include visits.csv >}}` are interchangeable, with the same options. For a Markdown file, add `tables-only=true` to extract its tables. Each spelling otherwise [includes the whole section](specification.md#including-markdown-files).
 
 ```markdown
-<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [text-formatting=false] [tables-only=true] -->
+<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [text-formatting=false] [tables-only=true] [word-count=false] -->
 ```
 
 File paths are resolved relative to the markdown file containing the directive, and name files in [the paper's project](specification.md#files-a-paper-can-use). All values (including the file path) support optional single or double quotes to allow spaces:
@@ -51,6 +51,7 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 | `headers` | .csv, .tsv, .xlsx, .dta, .rds | `1` (.csv/.tsv/.xlsx), variable names (.dta) or column names (.rds) | Number of header rows. For .dta and .rds files, replaces the names. |
 | `text-formatting` | .xlsx | `true` | Keep bold, italics and other text formatting from Excel. `false` embeds plain text. |
 | `tables-only` | .md, .qmd | `false` | Extract just the tables and their formatting directives. |
+| `word-count` | .md, .qmd | `true` | `false` leaves the file, and any files it includes, out of the [word count](cli.md#word-counts). Preview and export still show it. |
 
 ## File Types
 
