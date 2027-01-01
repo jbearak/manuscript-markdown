@@ -192,7 +192,7 @@ describe('section boundaries', () => {
     const doc = manuscript({ 'part.md': 'First.\n' });
     const zip = await JSZip.loadAsync((await doc.export('Start.\n\n<!-- embed: part.md -->\n\nEnd.')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const at = xml.indexOf('/mm-section-');
+    const at = xml.indexOf('"_MdEnd');
     expect(at).toBeGreaterThan(0);
     zip.file('word/document.xml', xml.slice(0, xml.lastIndexOf('</w:p>', at) + 6).replace('First.', 'Edited.') + xml.slice(xml.indexOf('</w:p>', at) + 6));
     const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
@@ -213,7 +213,7 @@ describe('section boundaries', () => {
     if (folder === 'parts') {
       const zip = await JSZip.loadAsync(docx);
       const xml = await zip.file('word/document.xml')!.async('string');
-      const at = xml.indexOf('/mm-section-');
+      const at = xml.indexOf('"_MdEnd');
       zip.file('word/document.xml', xml.slice(0, xml.lastIndexOf('<w:p ', at)) + xml.slice(xml.indexOf('</w:p>', at) + 6));
       docx = await zip.generateAsync({ type: 'uint8array' });
     }
@@ -335,9 +335,9 @@ describe('section boundaries', () => {
     const doc = manuscript({ 'parts/intro.md': 'Section text.\n' });
     const { docx } = await doc.export(source);
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
-    const markers = xml.match(/<w:r\b[^>]*>[\s\S]*?<\/w:r>/g)!.filter(run => run.includes('mm-section-'));
+    const markers = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)!.filter(paragraph => /"_Md(?:Sec|End)/.test(paragraph));
     expect(markers).toHaveLength(2);
-    for (const marker of markers) expect(marker).toContain('<w:vanish');
+    for (const marker of markers) expect(marker).not.toContain('<w:r>');
     const back = await convertDocx(docx);
     expect(back.warnings).toEqual([]);
     expect(back.markdown).toContain(include);
@@ -537,7 +537,7 @@ test.each([
 
 test('an unlinked bibliography stays where the sections do too', async () => {
   const { docx } = await manuscript({ 'part.md': 'Survey design [@doe].\n' }).export('---\nbibliography: paper.bib\n---\n\n<!-- include: part.md -->\n\n# Sources\n');
-  const back = await convertDocx(await withUnlinkedBibliography(docx, xml => xml.replace(/&lt;!-- \/mm-section/, '&lt;!-- /mm-gone')));
+  const back = await convertDocx(await withUnlinkedBibliography(docx, xml => xml.replace('"_MdEnd', '"_MdGone')));
   expect(back.markdown).toContain('Survey design');
   expect(back.markdown).toContain('Evidence');
 });
@@ -746,6 +746,43 @@ test('only parent YAML is active when a section starts with a rule after its own
   expect(bibs).toEqual([undefined]);
 });
 
+// Word for the web shows hidden text
+describe('a section\'s ends in Word', () => {
+  const files = { 'a.md': 'First.\n', 'n.md': 'A note.\n', 'm.md': 'Another.\n\nIts end.\n' };
+  const source = 'One.[^1]\n\n<!-- include: a.md -->\n\nTwo.[^2]\n\n[^1]: <!-- include: n.md -->\n\n[^2]: <!-- include: m.md -->\n';
+  const parts = ['word/document.xml', 'word/footnotes.xml'];
+  const MARK = /<w:bookmarkStart w:id="\d+" w:name="(_Md(?:Sec|End)[^"]*)"\/><w:bookmarkEnd w:id="\d+"\/>/g;
+  const exported = async () => JSZip.loadAsync((await manuscript(files).export(source)).docx);
+
+  test('are marks with no text', async () => {
+    const zip = await exported();
+    for (const [k, part] of parts.entries()) {
+      const xml = await zip.file(part)!.async('string');
+      expect(xml.match(MARK)).toHaveLength([2, 4][k]);
+      expect(xml).not.toContain('mm-section');
+      expect(xml).not.toContain('&lt;!--');
+    }
+  });
+
+  const asText = (ids: string[]) => (_mark: string, name: string) => '<w:r><w:rPr><w:vanish/></w:rPr><w:t>\u2064' + '\u200B'.repeat(Number(name[6])) + '&lt;!-- ' + (name.startsWith('_MdEnd') ? '/' : '')
+    + 'mm-section-' + ids.find(id => parseInt(id.slice(-12), 16) === Number(name.slice(7, -2))) + ' --&gt;</w:t></w:r>';
+  test.each([
+    ['no edits', xml => xml],
+    // As it does a bookmark that starts any note but the first
+    ['a save in Word', xml => xml.replace(/(<w:footnote w:id="[2-9]">\s*<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>).)*<\/w:pPr>)?)<w:bookmarkStart [^>]*>/gs, '$1')],
+    // And drops one that ends a note
+    ['a save in LibreOffice, which renames those in notes', xml => xml.includes('<w:footnotes') ? xml.replace(/<w:bookmarkStart [^>]*><w:bookmarkEnd [^>]*>(?=<\/w:p>\s*<\/w:footnote>)/g, '').replace(MARK, (mark, name) => mark.replace(name, name + '_Copy_1')) : xml],
+    ['text pasted from another export of it, with its marks', (xml, _ids, other) => xml.replace(/<w:r><w:t>Two\./, () => other.match(MARK)!.join('') + '<w:r><w:t>Two.')],
+    ['an export by an older version, with their text', (xml, ids) => xml.replace(MARK, asText(ids))],
+  ] as Array<[string, (xml: string, ids: string[], other: string) => string]>)('bring it back after %s', async (_name, save) => {
+    const zip = await exported(), other = await (await exported()).file(parts[0])!.async('string');
+    const ids = Array.from((await zip.file('docProps/custom.xml')!.async('string')).matchAll(/(?:"|&quot;)id(?:"|&quot;):(?:"|&quot;)([\w-]{36})/g), ([, id]) => id);
+    for (const part of parts) zip.file(part, save(await zip.file(part)!.async('string'), ids, other));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect([back.markdown, Object.fromEntries(back.markdownFiles ?? []), back.warnings]).toEqual([source, files, []]);
+  });
+});
+
 test('loss of the section properties keeps the Word text together without internal markers', async () => {
   const doc = manuscript({ 'part.md': '# Section\n\nAn *edit*.' });
   const zip = await JSZip.loadAsync((await doc.export('Before.\n\n<!-- include: part.md -->\n\nAfter.')).docx);
@@ -934,7 +971,7 @@ test('a nested directive in a note remains active when its section is restored',
   const notes = await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string');
   const paragraphs = notes.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)!;
   expect(paragraphs.find(p => p.includes('<w:footnoteRef/>'))).toContain('Nested text.');
-  for (const p of paragraphs.filter(p => p.includes('mm-section-'))) expect(p).toContain('w:line="1"');
+  for (const p of paragraphs.filter(p => /"_Md(?:Sec|End)/.test(p))) expect(p).toContain('w:line="1"');
   const back = await convertDocx(docx);
   expect(back.markdown).toBe(source);
   expect(back.markdownFiles?.get('a.md')).toBe(nested);

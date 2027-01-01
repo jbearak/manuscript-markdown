@@ -58,7 +58,7 @@ import { emphasisOpened, isEmphasisDelimiter, nestEmphasis, withEmphasisDelimite
 import { withAffixes } from './citation-engine';
 import type { CitationModifiers } from './citation-syntax';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
-import { SECTION_MARKER } from './section-marker';
+import { HAS_SECTION_MARK, putBackSectionMarkers, SECTION_MARKER } from './section-marker';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { HIDDEN_START, HIDDEN_START_RE, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
@@ -3381,6 +3381,7 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   const prefixed = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
   if (bodyOrNotes && text.includes('<w:tbl') && (renamed || text.includes('<w:commentRangeStart'))) putCommentsInCells(prefixed);
+  if (bodyOrNotes && HAS_SECTION_MARK.test(text)) putBackSectionMarkers(prefixed, readMarkdownSections(await extractChunkedCustomProp(zip, 'MANUSCRIPT_MARKDOWN_EMBEDS_'))?.sections);
   const named = bodyOrNotes ? await asExportWrote(zip, path, prefixed) : prefixed;
   if (bodyOrNotes && text.includes('_MdLate')) putBackLateMarks(named, await wasInLibreOffice(zip, new Set(Array.from(text.matchAll(/<w:rStyle w:val="([^"]*)"\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:(?:foot|end)noteRef(?:erence)?\b/g), ([, style]) => style))));
   if (bodyOrNotes && /_Md(?:Late)?Comment/.test(text)) putBackComments(named, noteComments.get(zip) ?? new Map());

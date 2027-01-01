@@ -34,8 +34,8 @@ const exported = (markdown: string) => convertMdToDocx(markdown, { documentPath,
 /** `markdown` with each include shortcode as the comment that does the same */
 const asComments = (markdown: string) => markdown.replace(/\{\{< include (.*?) >\}\}/g, '<!-- include: $1 -->');
 const bodyXml = async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))
-  // The sections' markers and the revision's ID are new each time
-  .replace(/mm-section-[\w-]+/g, 'mm-section').replace(/w:rsid\w+="\w+"/g, '');
+  // The sections' marks and the revision's ID are new each time
+  .replace(/(?<=_Md(?:Sec|End))\d+/g, '').replace(/w:rsid\w+="\w+"/g, '');
 
 describe('Quarto\'s include shortcode', () => {
   test.each([

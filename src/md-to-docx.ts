@@ -26,8 +26,9 @@ import { diagramMetadata } from './mermaid/source';
 import { emuToPixels, pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { imageFileOf, readImageFile } from './paper-images';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, type MarkdownEmbeds } from './embed-preprocess';
 import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
+import { sectionMarker, sectionMarkName } from './section-marker';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -967,6 +968,18 @@ function warnUnembeddedImageSource(state: DocxGenState): void {
   warnOfWord(state, UNEMBEDDED_IMAGE_SOURCE_WARNING);
 }
 const UNEMBEDDED_IMAGE_SOURCE_WARNING = 'Later images that can\'t be embedded leave no Markdown in Word for import to restore, as their Markdown would take more than ' + (MAX_UNEMBEDDED_IMAGE_SOURCE / 1_000_000) + ' million characters';
+
+/** How many ZWSPs a hidden comment starts with, which says what it was, for
+ *  import: two a paragraph of its own with a number (see
+ *  annotateHtmlCommentIndices), and five one with a number that a paragraph's
+ *  text held, as in **<!-- c -->**; three another block of comments, which
+ *  hides any text outside them too, or six one where a directive is none, as
+ *  in a quote (see markInert); and four any other. A file exported before
+ *  these starts each with one. */
+function hiddenCommentSpaces(run: MdRun): number {
+  const isBlock = run.isBlock || run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text));
+  return run.counted ? run.isBlock && !run.isInert ? 2 : 5 : !isBlock ? 4 : run.isInert ? 6 : 3;
+}
 
 function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = 'w:t'): string {
   const textXml = tag === 'w:t' ? wt : delText;
@@ -2053,15 +2066,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       if (numericId === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
-      // How many ZWSPs it starts with says what it was, for import: two a
-      // paragraph of its own with a number (see annotateHtmlCommentIndices),
-      // and five one with a number that a paragraph's text held, as in
-      // **<!-- c -->**; three another block of comments, which hides any text
-      // outside them too, or six one where a directive is none, as in a quote
-      // (see markInert); and four any other. A file exported before these
-      // starts each with one
-      const isBlock = run.isBlock || run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text));
-      xml += generateHiddenHtmlCommentRun('\u200B'.repeat((run.counted ? run.isBlock && !run.isInert ? 2 : 5 : !isBlock ? 4 : run.isInert ? 6 : 3) - 1) + holdZeroWidthSpaces(run.text));
+      xml += generateHiddenHtmlCommentRun('\u200B'.repeat(hiddenCommentSpaces(run) - 1) + holdZeroWidthSpaces(run.text));
     } else if (run.type === 'image') {
       xml += imageRunXml(run, state, options);
     }
@@ -3243,7 +3248,9 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
       paragraphRuns = [...paragraphRuns.slice(0, separatorIndex), ...label, ...paragraphRuns.slice(separatorIndex + 1)];
     }
   }
-  const runs = generateRuns(paragraphRuns, state, options, bibEntries, citeprocEngine);
+  // No text of a section's marker, which Word for the web would show
+  const runs = token.sectionMarker ? markXml(sectionMarkName(token.runs[0].text, hiddenCommentSpaces(token.runs[0])), state)
+    : generateRuns(paragraphRuns, state, options, bibEntries, citeprocEngine);
   const taskPrefix = token.type === 'list_item' && token.taskChecked !== undefined
     ? generateRun(token.taskChecked ? '☒ ' : '☐ ', '')
     : '';
@@ -6198,7 +6205,11 @@ export async function convertMdToDocx(
       // Collapse file boundaries as in the body. The note's number goes
       // on the first visible paragraph, even through nested includes.
       if (t.sectionMarker) {
-        bodyXml += generateParagraph(t, state, options, bibEntries, citeprocEngine);
+        // Word drops a bookmark that starts any note but the first, and
+        // LibreOffice one that ends a note too, so a character that shows
+        // nowhere, which import reads nothing of, is on each side of it
+        const side = '<w:r><w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>' + wt(HIDDEN_START) + '</w:r>';
+        bodyXml += generateParagraph(t, state, options, bibEntries, citeprocEngine).replace(/(?:<w:bookmark(?:Start|End) [^>]*>)+/, marks => side + marks + side);
         continue;
       }
       // As in the body, a paragraph of comment bodies only registers them. A
