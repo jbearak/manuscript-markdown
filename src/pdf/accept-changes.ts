@@ -39,14 +39,11 @@ const markIsDeleted = (paragraph: XmlNode) => !!child(child(child(paragraph, 'pP
 const endsSection = (paragraph: XmlNode) => !!child(child(paragraph, 'pPr'), 'sectPr');
 
 const textOf = (node: XmlNode | undefined) => node ? childrenOf(node).map(n => String(n['#text'] ?? '')).join('') : '';
-/** The text of a task's box, a run of its own before the item's text */
-const TASK_BOX = /^[☐☒] $/;
 
-/** Whether `node` shows anything, and not only spaces, a field's parts or a
- *  task's box */
+/** Whether `node` shows anything, and not only spaces or a field's parts */
 function shows(node: XmlNode): boolean {
   switch (local(node)) {
-    case 't': return /\S/.test(textOf(node)) && !TASK_BOX.test(textOf(node));
+    case 't': return /\S/.test(textOf(node));
     case 'sym': case 'noBreakHyphen': case 'drawing': case 'pict': case 'object': case 'pgNum':
     case 'footnoteReference': case 'endnoteReference': case 'footnoteRef': case 'endnoteRef': return true;
     case 'br': return /^(?:page|column)$/.test(Object.values(node[':@'] ?? {}).join());
@@ -58,9 +55,26 @@ function shows(node: XmlNode): boolean {
   return !isText(node) && childrenOf(node).some(shows);
 }
 
-/** Whether a paragraph starts a list's item, by its number or its task's box */
-const startsItem = (paragraph: XmlNode) => !/^0?$/.test(val(child(child(child(paragraph, 'pPr'), 'numPr'), 'numId')) ?? '')
-  || TASK_BOX.test(textOf(child(child(paragraph, 'r'), 't')));
+const isNumbered = (paragraph: XmlNode) => !/^0?$/.test(val(child(child(child(paragraph, 'pPr'), 'numPr'), 'numId')) ?? '');
+
+/** The run of a task's box, before its text, in an item or, as export writes
+ *  a task with no number, a paragraph with a hanging indent */
+function taskBox(paragraph: XmlNode): XmlNode | undefined {
+  const run = child(paragraph, 'r');
+  const hangs = Object.keys(child(child(paragraph, 'pPr'), 'ind')?.[':@'] ?? {}).some(name => name.endsWith(':hanging'));
+  return (hangs || isNumbered(paragraph)) && /^[☐☒] $/.test(textOf(child(run, 't'))) ? run : undefined;
+}
+
+/** The run of a note's own number, in its first paragraph */
+const noteMark = (paragraph: XmlNode) => childrenOf(paragraph).find(run => child(run, 'footnoteRef') || child(run, 'endnoteRef'));
+
+const startsItem = (paragraph: XmlNode) => isNumbered(paragraph) || !!taskBox(paragraph);
+
+/** Whether a paragraph shows nothing but what starts its item or note */
+function isEmpty(paragraph: XmlNode): boolean {
+  const starts = [taskBox(paragraph), noteMark(paragraph)];
+  return !childrenOf(paragraph).some(c => !starts.includes(c) && shows(c));
+}
 
 /** Whether `second`'s text goes on in `first`, whose mark is deleted, as the
  *  preview joins two: paragraphs of text in the same place. Not a heading, a
@@ -124,8 +138,9 @@ export function acceptChanges(node: XmlNode): boolean {
       continue;
     }
     if (local(c) === 'p') {
-      // Or an item lost its first paragraph, and starts with its next
-      const joined = paragraph && (goesOn || startsItem(paragraph) && lost.has(paragraph) && !shows(paragraph)) && joins(paragraph, c) ? paragraph : undefined;
+      // Or an item or a note lost its first paragraph, and starts with its next
+      const startsNext = (p: XmlNode) => lost.has(p) && (startsItem(p) || !!noteMark(p)) && isEmpty(p);
+      const joined = paragraph && (goesOn || startsNext(paragraph)) && joins(paragraph, c) ? paragraph : undefined;
       goesOn = markIsDeleted(c);
       if (joined) {
         join(joined, c);
@@ -140,7 +155,7 @@ export function acceptChanges(node: XmlNode): boolean {
   const goes = (c: XmlNode): boolean => {
     if (!lost.has(c)) return false;
     switch (local(c)) {
-      case 'p': return !endsSection(c) && !shows(c);
+      case 'p': return !endsSection(c) && !noteMark(c) && isEmpty(c);
       case 'tbl': return !child(c, 'tr');
       case 'oMath': case 'oMathPara': return !shows(c);
       default: return false;

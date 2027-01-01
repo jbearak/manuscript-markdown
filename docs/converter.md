@@ -550,7 +550,7 @@ The page shows what the preview shows, with the frontmatter's title at the top: 
 
 **Export to PDF with Changes Accepted** and **Export to HTML with Changes Accepted** (in **Export → More Export Options**, or `--accept-changes` with `--to pdf` or `--to html` on the [command line](cli.md)) show the paper as it reads once every tracked change is accepted: added text reads as plain text, and deleted text goes, along with any paragraph, heading, list item or table row that held only deleted text. Notes, lists and citations are numbered without what was deleted. The Markdown file keeps its changes.
 
-The file has the same name as without the option, `paper.pdf` or `paper.html`, so export asks before it replaces one with the other.
+The file has the same name as without the option, `paper.pdf` or `paper.html`, so export asks before it replaces one with the other. The command line stops instead: add `--force` to replace the file, or `--output` to name another.
 
 To use a Word template too, which the menu has no item for, add `--template` on the command line:
 
