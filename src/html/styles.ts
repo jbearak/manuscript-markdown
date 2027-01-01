@@ -70,7 +70,7 @@ ${Object.entries(HIGHLIGHTS).map(([name, color]) => '.manuscript-markdown-highli
 @supports (anchor-scope: --citation) and (position-area: block-end) {
   .manuscript-markdown-citation-popup { inset: auto; margin: 4px 0.5rem; position-anchor: --citation; position-area: block-end; position-try: most-block-size flip-block; max-height: min(20rem, calc(100% - 8px)); }
 }
-.manuscript-markdown-citation:hover > .manuscript-markdown-citation-popup, .manuscript-markdown-citation:focus-within > .manuscript-markdown-citation-popup { visibility: visible; transition-delay: 0s; }
+.manuscript-markdown-citation:hover > .manuscript-markdown-citation-popup, .manuscript-markdown-citation:focus-within > .manuscript-markdown-citation-popup, a:focus-visible .manuscript-markdown-citation-popup { visibility: visible; transition-delay: 0s; }
 .manuscript-markdown-citation:hover > .manuscript-markdown-citation-popup { z-index: 3; }
 .manuscript-markdown-citation-item, .manuscript-markdown-citation-entry, .manuscript-markdown-citation-access { display: block; }
 .manuscript-markdown-citation-item + .manuscript-markdown-citation-item { margin-top: 0.6em; padding-top: 0.6em; border-top: 1px solid var(--rule); }

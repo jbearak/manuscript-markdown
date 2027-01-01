@@ -30,6 +30,7 @@ import { forgetStyleFiles } from '../csl-loader';
 import { decodeHtmlCharacterReferences } from '../html-entities';
 import { LinkFinder } from '../markdown/link-finder';
 import { parseFrontmatter } from '../frontmatter';
+import { escapeRegex } from '../frontmatter-settings';
 import { citationKeysAsExported, missingKeyNoteLines } from '../md-to-docx';
 import { getOutputBasePath } from '../output-conflicts';
 import { fileEntryDisplayName, getAccessLinksForEntry, getFileEntriesForEntry, resolveFileEntryPath } from '../lsp/citekey-language';
@@ -539,17 +540,8 @@ function readerEntryHtml(html: string, entry: BibtexEntry, inLink: boolean): str
     ...doi ? [{ text: doi, href: doiHref!, shown: 'https://doi.org/' + doi }] : [],
     ...url && !isDoiUrl ? [{ text: url, href: url, shown: url }] : [],
   ];
-  // These before any other URL, as a DOI may hold what ends one in text, as a
-  // <, and the longest first, as a URL may hold the DOI
-  const longest = [...known].sort((a, b) => b.text.length - a.text.length);
-  const linked = (text: string): string => {
-    for (const { text: address, href } of longest) {
-      const found = text.indexOf(address);
-      if (found < 0) continue;
-      const end = found + address.length;
-      const at = address === doi ? found - (/(?:https?:\/\/)?(?:dx\.)?doi\.org\/$/i.exec(text.slice(0, found))?.[0].length ?? 0) : found;
-      return linked(text.slice(0, at)) + link(href, text.slice(at, end)) + linked(text.slice(end));
-    }
+  // Any other URL in the entry, as in its title
+  const otherLinks = (text: string): string => {
     let out = '';
     let at = 0;
     for (const found of linkFinder.match(text) ?? []) {
@@ -558,6 +550,20 @@ function readerEntryHtml(html: string, entry: BibtexEntry, inLink: boolean): str
       at = found.lastIndex;
     }
     return out + escapeHtmlText(text.slice(at));
+  };
+  // Its own before any other, as a DOI may hold what ends a URL in text, as a
+  // <, and the longest first, as a URL may hold the DOI
+  const own = [...known].sort((a, b) => b.text.length - a.text.length);
+  const ownRe = own.length ? new RegExp(own.map(({ text }) => (text === doi ? '(?:(?:https?:\\/\\/)?(?:dx\\.)?doi\\.org\\/)?' : '') + escapeRegex(text)).join('|'), 'g') : undefined;
+  const linked = (text: string): string => {
+    let out = '';
+    let at = 0;
+    for (const found of ownRe ? text.matchAll(ownRe) : []) {
+      const { href } = own.find(({ text }) => found[0].endsWith(text))!;
+      out += otherLinks(text.slice(at, found.index)) + link(href, found[0]);
+      at = found.index + found[0].length;
+    }
+    return out + otherLinks(text.slice(at));
   };
   const entryHtml = html.split(/(<[^>]*>)/).map(part => part.startsWith('<') ? part : linked(decodeHtmlCharacterReferences(part))).join('');
   const rest = known.filter(({ href }) => !has.has(href.toLowerCase()));
@@ -598,7 +604,7 @@ export function citationPopups(): CitationPopups {
 function popupHtml(keys: string[], citations: PreviewCitations, popups: CitationPopups, inLink: boolean): string {
   const bibName = citations.bibPath ? citations.bibPath.split(/[\\/]/).pop()! : undefined;
   const item = (key: string): string => {
-    const kept = (citations.forReaders && inLink ? 'link ' : '') + key;
+    const kept = (citations.forReaders && inLink ? '\0' : '') + key;
     let made = popups.items.get(kept);
     if (made === undefined) {
       made = citations.forReaders ? readerItemHtml(key) : itemHtml(key);

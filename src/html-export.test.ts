@@ -158,7 +158,7 @@ describe('HTML export', () => {
     const bibtex = '@article{key1, author = {Smith, Ann}, title = {Rates \\& risks}, year = {2020}, journal = {J}, doi = {10.1002/(SICI)1097<1::AID>3.0}, url = {https://example.com/a?b=1&c=(2)}, file = {private.pdf}}\n'
       + '@misc{key2, author = {Web, Will}, title = {Page}, year = {2021}, url = {https://example.com/p}}\n@article{key3, file = {private.pdf}}\n@misc{key4, author = {Doe, D}, title = {T}, year = {2022}, doi = {10.1000/a}, url = {https://doi.org/10.1000/A}}\n@misc{key5, author = {Roe, R}, title = {U}, year = {2023}, doi = {10.1002/b%3C1}}';
     for (const csl of ['apa', 'bmj', 'nature']) {
-      const { document } = page('---\ncsl: ' + csl + '\n---\n\nA [@key1; @key2; @none]. B [@none]. C [see [@key2]](https://example.com/c). D [@key4]. E <a href="https://example.com/e">[@key2]</a>.\n\n<a href="https://example.com/f">\n\nF [@key2]\n\n</a>\n\nG [@key5].', { bibtex });
+      const { document } = page('---\ncsl: ' + csl + '\n---\n\nA [@key1; @key2; @none]. B [@none]. C [see [@key2]](https://example.com/c). D [@key4]. E <a href="https://example.com/e">[@key2]</a>.\n\n<a href="https://example.com/f">\n\nF [@key2]\n\n</a>\n\n<div title="<a>"></div>\n\nG [@key5].', { bibtex });
       const [all, missing, inLink, doi, inHtmlLink, inLinkAround, encoded] = [...document.querySelectorAll('.manuscript-markdown-citation')];
       const popup = all.querySelector('.manuscript-markdown-citation-popup')!;
       // Nature's writes an unpaginated article's DOI twice
@@ -177,6 +177,14 @@ describe('HTML export', () => {
       expect(hrefs(encoded), csl).toEqual(['https://doi.org/10.1002/b%3C1']);
       expect(hrefs(doi), csl).toEqual(['https://doi.org/10.1000/a']);
     }
+  });
+
+  it('links an entry\'s address each time it has it, and not the DOI in its URL', () => {
+    const bibtex = '@misc{x, title = {' + '10.1000/abc '.repeat(20_000) + '}, doi = {10.1000/abc}, url = {https://example.com/doi/10.1000/abc}}';
+    const { document } = page('---\ncsl: vancouver\n---\n\n[@x]', { bibtex });
+    const links = [...document.querySelectorAll('.manuscript-markdown-citation-popup a')];
+    expect(links).toHaveLength(20_001);
+    expect(links.filter(link => link.textContent === link.getAttribute('href')).map(link => link.textContent)).toEqual(['https://example.com/doi/10.1000/abc']);
   });
 
   it('embeds local images, at the size given, and leaves the web\'s where they are', () => {

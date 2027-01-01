@@ -35,6 +35,7 @@ import { getDefaultColorScheme } from '../alert-colors';
 import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
+import { htmlPieceAt } from '../html-table-parser';
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
 import { HTML_FORMAT_TAG_RE, REFERENCES_RE } from '../md-to-docx-parse';
@@ -2623,7 +2624,12 @@ function citationsRule(state: StateCore): void {
   };
   for (const token of tokens) {
     if (token.type === 'html_block') {
-      for (const [tag] of token.content.replace(/<!--[^]*?-->/g, '').matchAll(/<\/?a(?=[\s>])/gi)) around = tag[1] === '/' ? Math.max(0, around - 1) : around + 1;
+      for (let at = 0; at < token.content.length;) {
+        const piece = htmlPieceAt(token.content, at);
+        const tag = piece.kind === 'tag' ? /^<(\/?)a(?=[\s>])/i.exec(token.content.slice(at, at + 4)) : null;
+        if (tag) around = tag[1] ? Math.max(0, around - 1) : around + 1;
+        at = piece.end;
+      }
     }
     if (token.type !== 'inline') continue;
     markCitationSpaces(token.children ?? []);
