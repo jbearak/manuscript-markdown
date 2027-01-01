@@ -35,9 +35,9 @@ async function exported(md: string, supplement?: string) {
   return { docx, warnings, xml, zip };
 }
 
-// A bookmark must enclose exactly what a REF field will show after an update.
+// A caption's bookmark must enclose exactly what a REF field will show after an update.
 function bookmarks(xml: string) {
-  return [...xml.matchAll(/<w:bookmarkStart [^>]*w:name="([^"]+)"[^>]*>([\s\S]*?)<w:bookmarkEnd/g)]
+  return [...xml.matchAll(/<w:bookmarkStart [^>]*w:name="(?!_Md)([^"]+)"[^>]*>([\s\S]*?)<w:bookmarkEnd/g)]
     .map(([, name, body]) => [name, body.replace(/<w:instrText[^>]*>[^<]*|<[^>]*>/g, '')]);
 }
 

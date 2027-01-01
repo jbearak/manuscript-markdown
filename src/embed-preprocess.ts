@@ -24,6 +24,7 @@ import { LruCache } from './lru-cache';
 import { isRds, rdsJsonOf, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
 import { DIRECTIVE_VALUE } from './style-fence';
+import { sectionMarker } from './section-marker';
 
 const sharedMarkdownIt = new Markdown({ html: true });
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -676,13 +677,6 @@ export interface MarkdownEmbeds {
 
 export function bibliographyHash(text: string): string {
   return createHash('sha256').update(text).digest('hex');
-}
-
-/** Export already carries standalone HTML comments through Word in
- * hidden paragraphs. Pair two around a section so adding and removing
- * paragraphs in Word never shifts an index into the next file. */
-export function sectionMarker(id: string, end = false): string {
-  return '<!-- ' + (end ? '/' : '') + 'mm-section-' + id + ' -->';
 }
 
 interface FileBoundary { line: number; indent: string }

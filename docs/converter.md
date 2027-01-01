@@ -83,7 +83,7 @@ Some things it loses for good:
 
 The converter supports DOCX → Markdown → DOCX round-tripping. The following features are preserved in both directions:
 
-- **[Markdown sections](specification.md#including-markdown-files)** — Export inserts each section as editable content. Hidden comments mark its start and end, and `MANUSCRIPT_MARKDOWN_EMBEDS` custom properties preserve each directive and its note labels. Import restores the directives and saves the edited section bodies separately. If a section file exists, import chooses a new filename and updates the corresponding directive. Missing or mismatched markers leave the text inline with a warning.
+- **[Markdown sections](specification.md#including-markdown-files)** — Export inserts each section as editable content. Hidden bookmarks mark its start and end, and `MANUSCRIPT_MARKDOWN_EMBEDS` custom properties preserve each directive and its note labels. Import restores the directives and saves the edited section bodies separately. If a section file exists, import chooses a new filename and updates the corresponding directive. Missing or mismatched markers leave the text inline with a warning. Versions up to 2.3.1 marked them with hidden text, `<!-- mm-section-… -->`, which Word for the web shows. Import still reads it, and exporting the paper again leaves it out.
 - **Title**: `title:` frontmatter ↔ Word `Title`-styled paragraphs (multiple entries supported).
 
   A title line's additions, deletions and substitutions, as `title: A {++new++} {~~draft~>final~~} title`, are Word's tracked changes in its paragraph, and import writes a Title paragraph's tracked changes back so. The title takes no other markup, so its other text, and an opener with no closer, stay text as they are.
