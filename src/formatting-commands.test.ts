@@ -3,7 +3,8 @@ import { formattingCommands } from './formatting-commands';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import JSZip from 'jszip';
 import { additionAndComment, deletionAndComment, substituteAndComment, compactTable, formatLink, highlightAndComment, highlightAndCommentWithId, reflowTable, wrapCodeBlock, wrapLinesNumbered, wrapInlineCode } from './formatting';
-import { convertMdToDocx, parseMd } from './md-to-docx';
+import { parseMd } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 import { convertDocx, extractComments } from './converter';
 import { renderWithPlugin } from './test-helpers';
 

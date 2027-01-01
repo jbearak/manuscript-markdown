@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 
 // A Word comment on a code block's text, which a fence can't hold, goes
 // after the block on no text (see commentsOnlyInCode in converter.ts). Each

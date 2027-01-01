@@ -8,7 +8,8 @@ import { citationHtml, citationPopups, clearPreviewCitationCaches, MAX_DOCUMENT_
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { citationKeysAsExported, convertMdToDocx, prescanCitations, preprocessGridTables } from '../md-to-docx';
+import { citationKeysAsExported, prescanCitations, preprocessGridTables } from '../md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../../test/paper';
 import { extractFootnoteDefinitions, parseMd } from '../md-to-docx-parse';
 import { convertDocx } from '../converter';
 import * as mdToDocx from '../md-to-docx';

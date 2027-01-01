@@ -29,6 +29,7 @@ import { GRID_TABLE_PLACEHOLDER_PREFIX, preprocessGridTables, preprocessGridTabl
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, type MarkdownEmbeds } from './embed-preprocess';
 import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
 import { sectionMarker, sectionMarkName } from './section-marker';
+import { withTextFirst } from './text-first';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -6803,7 +6804,7 @@ export async function convertMdToDocx(
     const emphasized = emphasizedStyles(await zip.file('word/styles.xml')!.async('string'));
     for (const path of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
       const xml = await zip.file(path)?.async('string');
-      if (xml) zip.file(path, withEmphasisKept(xml, emphasized));
+      if (xml) zip.file(path, withTextFirst(withEmphasisKept(xml, emphasized), () => state.nextBookmarkId++));
     }
   }
 

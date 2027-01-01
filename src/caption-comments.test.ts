@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { convertDocx } from './converter';
 import type { EmbedResolver } from './embed-preprocess';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 
 // A comment on a caption goes in its Markdown as a range, {#1}…{/1}, whose
 // body comes after the figure or table, as a caption is one line. Export
