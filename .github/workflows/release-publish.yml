@@ -118,15 +118,34 @@ jobs:
             sha256sum -c *.vsix.sha256
           fi
 
+      # Both skip a version that's already there, so a run that failed partway
+      # can be repeated.
       - name: Publish to VS Code Marketplace
-        run: bunx @vscode/vsce publish --packagePath *.vsix
+        run: bunx @vscode/vsce publish --skip-duplicate --packagePath *.vsix
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to OpenVSX
-        run: bunx ovsx publish *.vsix
+        run: bunx ovsx publish --skip-duplicate *.vsix
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
+
+      # Where a release is already published, the action adds GitHub's list of
+      # PRs below its notes, so ask for the list only where there are none.
+      - name: Check for written release notes
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          the_body=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == env.RELEASE_TAG) | .body // ""')
+          if [[ -n "$the_body" ]]; then
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create GitHub Release
         # Tag v3.0.0 -> commit b4309332981a82ec1c5618f44dd2e27cc8bfbfda
@@ -136,7 +155,7 @@ jobs:
           name: Release ${{ env.RELEASE_TAG }}
           draft: false
           prerelease: false
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.notes.outputs.generate }}
           files: |
             bin/manuscript-markdown-*
             *.vsix
