@@ -156,10 +156,10 @@ describe('HTML export', () => {
 
   it('holds each citation\'s entries for a hover, with their DOIs and URLs as links, and no key or file', () => {
     const bibtex = '@article{key1, author = {Smith, Ann}, title = {Rates \\& risks}, year = {2020}, journal = {J}, doi = {10.1002/(SICI)1097<1::AID>3.0}, url = {https://example.com/a?b=1&c=(2)}, file = {private.pdf}}\n'
-      + '@misc{key2, author = {Web, Will}, title = {Page}, year = {2021}, url = {https://example.com/p}}\n@article{key3, file = {private.pdf}}\n@misc{key4, author = {Doe, D}, title = {T}, year = {2022}, doi = {10.1000/a}, url = {https://doi.org/10.1000/A}}';
+      + '@misc{key2, author = {Web, Will}, title = {Page}, year = {2021}, url = {https://example.com/p}}\n@article{key3, file = {private.pdf}}\n@misc{key4, author = {Doe, D}, title = {T}, year = {2022}, doi = {10.1000/a}, url = {https://doi.org/10.1000/A}}\n@misc{key5, author = {Roe, R}, title = {U}, year = {2023}, doi = {10.1002/b%3C1}}';
     for (const csl of ['apa', 'bmj', 'nature']) {
-      const { document } = page('---\ncsl: ' + csl + '\n---\n\nA [@key1; @key2; @none]. B [@none]. C [see [@key2]](https://example.com/c). D [@key4]. E <a href="https://example.com/e">[@key2]</a>.', { bibtex });
-      const [all, missing, inLink, doi, inHtmlLink] = [...document.querySelectorAll('.manuscript-markdown-citation')];
+      const { document } = page('---\ncsl: ' + csl + '\n---\n\nA [@key1; @key2; @none]. B [@none]. C [see [@key2]](https://example.com/c). D [@key4]. E <a href="https://example.com/e">[@key2]</a>.\n\n<a href="https://example.com/f">\n\nF [@key2]\n\n</a>\n\nG [@key5].', { bibtex });
+      const [all, missing, inLink, doi, inHtmlLink, inLinkAround, encoded] = [...document.querySelectorAll('.manuscript-markdown-citation')];
       const popup = all.querySelector('.manuscript-markdown-citation-popup')!;
       // Nature's writes an unpaginated article's DOI twice
       const hrefs = (element: Element) => [...new Set([...element.querySelectorAll('a')].map(link => link.getAttribute('href')))];
@@ -169,11 +169,12 @@ describe('HTML export', () => {
       expect(popup.hasAttribute('hidden') && all.getAttribute('tabindex') === '0').toBe(true);
       expect(missing.querySelector('.manuscript-markdown-citation-popup')).toBeNull();
       // A link's text holds no link
-      for (const cited of [inLink, inHtmlLink]) {
+      for (const cited of [inLink, inHtmlLink, inLinkAround]) {
         expect(cited.querySelector('.manuscript-markdown-citation-popup')!.textContent).toContain('https://example.com/p');
         expect(hrefs(cited)).toEqual([]);
         expect(cited.hasAttribute('tabindex')).toBe(false);
       }
+      expect(hrefs(encoded), csl).toEqual(['https://doi.org/10.1002/b%3C1']);
       expect(hrefs(doi), csl).toEqual(['https://doi.org/10.1000/a']);
     }
   });

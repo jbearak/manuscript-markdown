@@ -2600,9 +2600,11 @@ function citationsRule(state: StateCore): void {
     }
     return htmls[at];
   };
+  // The raw HTML links open around a block, as an <a> on a line of its own
+  let around = 0;
   const render = (children: Token[] | null, inCaption = false): void => {
     let literal = 0;
-    let links = 0;
+    let links = around;
     for (const child of children ?? []) {
       if (child.type === 'link_open' || child.type === 'html_inline' && /^<a(?=[\s>])/i.test(child.content)) links++;
       else if (child.type === 'link_close' || child.type === 'html_inline' && /^<\/a(?=[\s>])/i.test(child.content)) links = Math.max(0, links - 1);
@@ -2620,6 +2622,9 @@ function citationsRule(state: StateCore): void {
     }
   };
   for (const token of tokens) {
+    if (token.type === 'html_block') {
+      for (const [tag] of token.content.replace(/<!--[^]*?-->/g, '').matchAll(/<\/?a(?=[\s>])/gi)) around = tag[1] === '/' ? Math.max(0, around - 1) : around + 1;
+    }
     if (token.type !== 'inline') continue;
     markCitationSpaces(token.children ?? []);
     render(token.children);

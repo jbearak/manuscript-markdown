@@ -61,9 +61,9 @@ ${Object.entries(HIGHLIGHTS).map(([name, color]) => '.manuscript-markdown-highli
 .manuscript-markdown-bibliography-entry { margin-bottom: 0.7em; white-space: pre-wrap; tab-size: 4; }
 .manuscript-markdown-bibliography-hanging .manuscript-markdown-bibliography-entry { padding-left: 2em; text-indent: -2em; }
 /* A citation's entries, over the page while the pointer or the focus, as of a
-   tap, is on it or them. The pointer has a moment to cross to them: by visibility, as what display
-   is hiding takes no pointer. A browser
-   that can't place them beside the citation has them at the window's bottom. */
+   tap, is on it or them. The pointer has a moment to cross to them: by
+   visibility, as what display is hiding takes no pointer. A browser that
+   can't place them beside the citation has them at the window's bottom. */
 .manuscript-markdown-citation[tabindex] { border-bottom: 1px dotted #7d94ad; }
 .manuscript-markdown-citation { anchor-name: --citation; anchor-scope: --citation; }
 .manuscript-markdown-citation-popup { display: block; visibility: hidden; position: fixed; z-index: 2; inset: auto 0.5rem 0.5rem; margin: 0 auto; width: max-content; max-width: min(32rem, calc(100vw - 1rem)); max-height: min(20rem, calc(50vh - 2.5rem)); overflow: auto; overscroll-behavior: contain; padding: 0.6em 0.8em; color: #1a1a1a; background: #fff; border: 1px solid var(--rule); border-radius: 4px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); font-size: 0.9rem; font-style: normal; font-weight: normal; font-variant: normal; line-height: 1.45; text-align: left; text-indent: 0; text-transform: none; white-space: normal; overflow-wrap: anywhere; transition: visibility 0s 0.25s; }

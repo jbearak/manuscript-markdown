@@ -533,8 +533,8 @@ function readerEntryHtml(html: string, entry: BibtexEntry, inLink: boolean): str
   const doi = bareDoi(entry.fields.get('doi'));
   const url = getAccessLinksForEntry(entry).some(({ fieldName }) => fieldName === 'url') ? bareUrl(entry.fields.get('url')) : undefined;
   const isDoiUrl = !!doi && !!url && decodeURIComponentSafe(url).toLowerCase().endsWith('doi.org/' + doi.toLowerCase());
-  // As a style writes a DOI's
-  const doiHref = doi && 'https://doi.org/' + encodeURI(doi).replace(/[?#]/g, encodeURIComponent);
+  // As a style writes a DOI's, without encoding again what the .bib file has so
+  const doiHref = doi && 'https://doi.org/' + doi.split(/(%[0-9A-Fa-f]{2})/).map((part, i) => i % 2 ? part : encodeURI(part).replace(/[?#]/g, encodeURIComponent)).join('');
   const known = [
     ...doi ? [{ text: doi, href: doiHref!, shown: 'https://doi.org/' + doi }] : [],
     ...url && !isDoiUrl ? [{ text: url, href: url, shown: url }] : [],
