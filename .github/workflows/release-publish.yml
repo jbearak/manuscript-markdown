@@ -130,8 +130,8 @@ jobs:
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
-      # The release action would add GitHub's list of PRs below notes written in
-      # a draft, so ask for the list only where there are none.
+      # Where a release is already published, the action adds GitHub's list of
+      # PRs below its notes, so ask for the list only where there are none.
       - name: Check for written release notes
         id: notes
         shell: bash
