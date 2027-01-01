@@ -1220,6 +1220,23 @@ describe('WordCountController', () => {
     controller.dispose();
   });
 
+  it('leaves out a section included with word-count=false, as written, accepted or selected', async () => {
+    const directive = '{{< include part.md word-count=false >}}';
+    const { controller, item, editor, reads, refresh, toggle, idle } = setup({
+      text: 'One.\n\n' + directive + '\n\nTwo {--three--}.', files: { 'part.md': 'Long appendix text.' },
+    });
+    await idle();
+    expect(item.text).toBe('$(book) 3 words');
+    await toggle();
+    await idle();
+    expect(item.text).toBe('$(book) 3 words (accepted)');
+    editor.selections = [{ isEmpty: false, text: 'A\n\n' + directive }];
+    refresh();
+    expect(item.text).toBe('$(book) 1 words (accepted)');
+    expect(reads()).toEqual([]);
+    controller.dispose();
+  });
+
   it('does not read relative files from plain text or untitled documents', () => {
     for (const options of [{ languageId: 'plaintext' }, { scheme: 'untitled' }]) {
       const { controller, item, reads } = setup({ text: 'A\n\n<!-- include: part.md -->', ...options });
@@ -1265,7 +1282,7 @@ describe('WordCountController', () => {
 
   it('counts any paper as the command line does, and lists its sections the same', async () => {
     const names = ['a.md', 'b.md', 'sub/c.md', 'sub/d.qmd', '../a.md', 'gone.md', 'paper.md', 'table.csv'];
-    const include = fc.constantFrom(...names).chain(name => fc.constantFrom('<!-- include: ' + name + ' -->', '{{< include ' + name + ' >}}', '- <!-- embed: "' + name + '" -->', '`<!-- include: ' + name + ' -->`'));
+    const include = fc.constantFrom(...names).chain(name => fc.constantFrom('<!-- include: ' + name + ' -->', '{{< include ' + name + ' >}}', '{{< include ' + name + ' word-count=false >}}', '- <!-- embed: "' + name + '" -->', '`<!-- include: ' + name + ' -->`'));
     const text = fc.array(fc.oneof({ weight: 2, arbitrary: include }, fc.constantFrom('# Methods', '## Data {--old--}', 'Two words.', '', '```', '{--', '--}', '{++Added++}', '<div>', '---', '| a |\n|---|\n| 1 |', '![A caption](x.png)', '<!--', '-->')), { maxLength: 9 }).map(lines => lines.join('\n'));
     await fc.assert(fc.asyncProperty(text, text, text, text, text, async (paper, a, b, c, d) => {
       const { controller, item, at, idle } = setup({ text: paper, files: { 'paper.md': paper, 'a.md': a, 'b.md': b, 'sub/c.md': c, 'sub/d.qmd': d }, acceptChanges: true });

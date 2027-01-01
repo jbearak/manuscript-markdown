@@ -81,6 +81,8 @@ export interface EmbedDirective {
   tablesOnly?: boolean;
   /** Whether an Excel table keeps its cells' bold, italics and the like */
   textFormatting?: boolean;
+  /** False where a word count leaves a Markdown section out, and those it includes */
+  wordCount?: boolean;
 }
 
 /** The most bytes an embedded file may have, which is read whole: more than
@@ -307,6 +309,8 @@ export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName:
       result.tablesOnly = value.toLowerCase() === 'true';
     } else if (key === 'text-formatting') {
       result.textFormatting = value.toLowerCase() !== 'false';
+    } else if (key === 'word-count') {
+      result.wordCount = value.toLowerCase() !== 'false';
     }
   }
   return result;
@@ -1022,6 +1026,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       const full = isMarkdownEmbed(directive);
       if ((options?.markdownOnly || options?.wordCount) && !full) {
         push(indent + lines[i], from);
+        continue;
+      }
+      if (options?.wordCount && directive.wordCount === false) {
+        // A comment, which isn't counted, as a shortcode would join the
+        // paragraph or table it touches
+        push(indent + lines[i].slice(0, startCol) + asComment(comment), from);
         continue;
       }
       // In a note, retain the label on its first line and indent each

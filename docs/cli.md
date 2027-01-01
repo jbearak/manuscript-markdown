@@ -120,6 +120,7 @@ It also leaves out
 - **Figures**, with their captions. An image's alt text doesn't count, even without a figure label. Nor does a [Mermaid diagram](specification.md#diagram-captions)'s code.
 - **Table captions**, as in `: Rates by region {#tbl-rates}`, and [captions you number yourself](specification.md#figure-and-table-captions-in-a-working-draft) in a `figure-caption` or `table-caption` style block.
 - **HTML comments**, `<!-- like this -->`.
+- **Included files you mark** with `word-count=false`, as in `<!-- include: appendix.md word-count=false -->`.
 
 A shortcode, such as `{{< var age.estimate digits=1 >}}`, counts as one word. Everything else counts as written, including footnotes and code. Word's own count can differ.
 

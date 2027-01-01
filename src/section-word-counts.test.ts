@@ -70,6 +70,27 @@ describe('sectionWordCounts', () => {
     expect(count('<!-- include: none.md -->').warnings).toHaveLength(1);
   });
 
+  test('leaves out a file included with word-count=false, and those it includes', () => {
+    const files = {
+      '/paper/a.md': '# Appendix\n\nOne two.\n\n<!-- include: b.md -->',
+      '/paper/b.md': 'Three.',
+      '/paper/c.md': 'Four.\n\n{{< include a.md word-count=false >}}\n\nFive.',
+    };
+    for (const directive of ['<!-- include: a.md word-count=false -->', '<!-- embed: "a.md" word-count="FALSE" -->', '{{< include a.md word-count=false >}}', '<!-- include: c.md word-count=false -->']) {
+      expect(lines('# Methods\n\nText.\n' + directive + '\nMore {++text\n\n' + directive + '\n\nhere++}.[^1]\n\n[^1]: ' + directive, files)).toEqual(['7  Total', '7  Methods']);
+    }
+    expect(count('{{< include c.md >}}', files).total).toBe(2);
+    expect(count('<!-- include: b.md word-count=true -->', files).total).toBe(1);
+    // A shortcode is a block of its own, as in the preview, between lines it touches
+    for (const directive of ['<!-- include: b.md word-count=false -->', '{{< include b.md word-count=false >}}']) {
+      expect(lines('| a |\n|---|\n| b |\n' + directive + '\nFive words of real prose.', files)).toEqual(['5  Total']);
+      expect(lines('# Intro\n\n' + directive + '\n---\n\nAfter.', files)).toEqual(['4  Total', '4  Intro']);
+      expect(lines(directive + '\n: A caption {#tbl-a}', files)).toEqual(['0  Total']);
+    }
+    // Nothing of it is read
+    expect(count('<!-- include: none.md word-count=false -->')).toEqual({ total: 0, sections: [], warnings: [] });
+  });
+
   test('shows a heading\'s text without its formatting or control characters', () => {
     expect(lines('# *In  vitro* `x` [link](http://a.b)\u001b[2J')[1]).toBe('5  In vitro x link [2J');
   });

@@ -1,10 +1,11 @@
 // The parts of a paper that a word count leaves out (see word-tally.ts):
-// tables, whatever their format, with the directives of embedded ones, and
-// figures, Mermaid diagrams among them, and captions, and HTML comments,
-// which no reader sees. What is one is what export reads as one, from its
-// own block parser and readers. A figure is its image, whose alt text is its
-// caption, with its path and attributes, and so is an image without a
-// caption, whose alt text Word shows nowhere in the text.
+// tables, whatever their format, with the directives of embedded ones and of
+// sections the paper says not to count, and figures, Mermaid diagrams among
+// them, and captions, and HTML comments, which no reader sees. What is one is
+// what export reads as one, from its own block parser and readers. A figure
+// is its image, whose alt text is its caption, with its path and attributes,
+// and so is an image without a caption, whose alt text Word shows nowhere in
+// the text.
 //
 // The status bar counts again after edits, so a text that can hold none of
 // these is not parsed, and only paragraphs with an image or a comment in
@@ -186,8 +187,9 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
       }
     }
   });
-  // The tables of a data file, whose directive is all the text has of them
-  const embeds = documentEmbeds(text).filter(embed => !isMarkdownEmbed(embed.directive));
+  // The tables of a data file, and a section left out with word-count=false,
+  // whose directive is all the text has of them
+  const embeds = documentEmbeds(text).filter(({ directive }) => !isMarkdownEmbed(directive) || directive.wordCount === false);
   if (embeds.length) {
     const starts = computeLineStarts(text);
     for (const { line, startCol, source } of embeds) regions.push({ start: starts[line] + startCol, end: starts[line] + startCol + source.length });
