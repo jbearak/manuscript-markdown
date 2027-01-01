@@ -1024,9 +1024,14 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       }
       const { directive, startCol, source: comment, note } = embeds[next++];
       const full = isMarkdownEmbed(directive);
-      // A count leaves the directive out too (see uncounted-text.ts)
-      if ((options?.markdownOnly || options?.wordCount) && !full || options?.wordCount && directive.wordCount === false) {
+      if ((options?.markdownOnly || options?.wordCount) && !full) {
         push(indent + lines[i], from);
+        continue;
+      }
+      if (options?.wordCount && directive.wordCount === false) {
+        // A comment, which isn't counted, as a shortcode would join the
+        // paragraph or table it touches
+        push(indent + lines[i].slice(0, startCol) + asComment(comment), from);
         continue;
       }
       // In a note, retain the label on its first line and indent each

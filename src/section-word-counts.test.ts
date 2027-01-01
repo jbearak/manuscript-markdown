@@ -81,6 +81,12 @@ describe('sectionWordCounts', () => {
     }
     expect(count('{{< include c.md >}}', files).total).toBe(2);
     expect(count('<!-- include: b.md word-count=true -->', files).total).toBe(1);
+    // A shortcode is a block of its own, as in the preview, between lines it touches
+    for (const directive of ['<!-- include: b.md word-count=false -->', '{{< include b.md word-count=false >}}']) {
+      expect(lines('| a |\n|---|\n| b |\n' + directive + '\nFive words of real prose.', files)).toEqual(['5  Total']);
+      expect(lines('# Intro\n\n' + directive + '\n---\n\nAfter.', files)).toEqual(['4  Total', '4  Intro']);
+      expect(lines(directive + '\n: A caption {#tbl-a}', files)).toEqual(['0  Total']);
+    }
     // Nothing of it is read
     expect(count('<!-- include: none.md word-count=false -->')).toEqual({ total: 0, sections: [], warnings: [] });
   });
