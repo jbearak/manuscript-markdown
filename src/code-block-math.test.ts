@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 
 // An equation in a Word paragraph of a code style, which a fence can't hold
 // as an equation, goes in the code as its LaTeX between dollar signs (see

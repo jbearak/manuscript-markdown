@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFImage, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 import { convertDocxToPdf } from './pdf-export';
 import { readColumns } from './pdf/docx-model';
 import { parseOrdered } from './scoped-xml';

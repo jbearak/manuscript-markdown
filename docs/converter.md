@@ -46,6 +46,8 @@ A few rare forms change even where nobody edited the file. The spaces that cente
 
 Word rewrites much of a file when it saves one, even with no edits: it writes links to files from the disk's root, makes equations in headings bold, drops left alignment, and joins two tracked changes with nothing between them. Word for the web also drops the spaces in equations. Import puts these back where nobody edited them. But an equation with a [credited change](criticmarkup.md#change-attribution) in it stays without the spaces.
 
+**Papers exported by 2.3.1 or earlier**: once someone edits certain captions or notes in Word for the web, or since 2.3.0 also certain paragraphs, headings, list items or table cells, it saves their text twice, the edited before the old, though it shows it once: `34` edited to `345` comes back as `34534`. Check such a paper, its numbers above all, and export it again with a later version before you send it out.
+
 Some things Word can't keep:
 
 - **Comments in notes**: Word can't hold a comment in a footnote or an endnote. Export warns, and keeps it hidden in the Word file, so your coauthors don't see it but import brings it back, where its text now is. To show it to them, put it on the text that has the note.

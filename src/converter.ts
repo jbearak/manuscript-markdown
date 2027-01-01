@@ -59,6 +59,7 @@ import { withAffixes } from './citation-engine';
 import type { CitationModifiers } from './citation-syntax';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { HAS_SECTION_MARK, putBackSectionMarkers, SECTION_MARKER } from './section-marker';
+import { HAS_TEXT_FIRST, putBackStarts } from './text-first';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { HIDDEN_START, HIDDEN_START_RE, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
@@ -3380,6 +3381,7 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const prefixed = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
+  if (bodyOrNotes && HAS_TEXT_FIRST.test(text)) putBackStarts(prefixed);
   if (bodyOrNotes && text.includes('<w:tbl') && (renamed || text.includes('<w:commentRangeStart'))) putCommentsInCells(prefixed);
   if (bodyOrNotes && HAS_SECTION_MARK.test(text)) putBackSectionMarkers(prefixed, readMarkdownSections(await extractChunkedCustomProp(zip, 'MANUSCRIPT_MARKDOWN_EMBEDS_'))?.sections);
   const named = bodyOrNotes ? await asExportWrote(zip, path, prefixed) : prefixed;
@@ -5902,7 +5904,7 @@ async function notesNow(zip: JSZip): Promise<{ byId: Map<string, string>; byBook
   const firsts = new Set<string>();
   for (const path of ['word/footnotes.xml', 'word/endnotes.xml']) {
     let note = '', first = '', isAtStart = true, style = '';
-    for (const [, kind, attributes, name, styleId, number] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)|<(?:\w+:)?rStyle\s(?:[^>]*\s)?(?:\w+:)?val\s*=\s*["']([^"']*)|<(?:\w+:)?(footnoteRef|endnoteRef)\b|<(?:\w+:)?(?:(?:t|delText)(?:\s[^>]*)?>\s*[^\s<]|(?:drawing|oMath)[\s>])/g)) {
+    for (const [, kind, attributes, name, styleId, number] of (await readZipText(zip, path) ?? '').matchAll(/<(?:\w+:)?(footnote|endnote)\s([^>]*)|<(?:\w+:)?bookmarkStart\s(?:[^>]*\s)?(?:\w+:)?name\s*=\s*["']([^"']*)|<(?:\w+:)?rStyle\s(?:[^>]*\s)?(?:\w+:)?val\s*=\s*["']([^"']*)|<(?:\w+:)?(footnoteRef|endnoteRef)\b|<(?:\w+:)?(?:(?:t|delText)(?:\s[^>]*)?>[\s\u200B]*[^\s\u200B<]|(?:drawing|oMath)[\s>])/g)) {
       if (number) {
         numbered.add(note);
         if (style) numberStyles.add(style);

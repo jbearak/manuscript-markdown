@@ -10,6 +10,8 @@ import { fastestRunAsync, GROWTH_LIMIT, growthOverSixteenfoldAsync } from './tes
 import { blockPairs } from '../test/block-pairs';
 import { randomPaper } from '../test/random-paper';
 import { casesByTopic } from '../test/round-trip';
+import { withMarksFirst } from '../test/paper';
+import { withTextFirst } from './text-first';
 import { blocksOf, wordEdits, wordsShown } from '../test/word-edits';
 
 // A paper that goes to Word and comes back with nothing changed there is the
@@ -30,10 +32,12 @@ const back = async (docx: Uint8Array): Promise<string> => (await convertDocx(doc
 /** `docx` with a part changed, as an edit in Word would */
 async function edited(docx: Uint8Array, change: (xml: string) => string, path = 'word/document.xml'): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(docx);
-  const xml = await zip.file(path)!.async('string'), now = change(xml);
+  // No paragraph starts with a bookmark (see src/text-first.ts), nor does one once it's edited
+  const xml = withMarksFirst(await zip.file(path)!.async('string')), now = change(xml);
   // An edit that changed nothing would show nothing
   expect(now).not.toBe(xml);
-  zip.file(path, now);
+  let id = 100_000;
+  zip.file(path, withTextFirst(now, () => id++));
   return zip.generateAsync({ type: 'uint8array' });
 }
 
@@ -294,13 +298,14 @@ describe('an edit in Word changes only what was edited', () => {
     // in it, and text joined to a cross-reference can go on its label
     const papers = fc.sample(randomPaper, { numRuns: 60, seed: 20_260 }).map(paper => paper.replace(/\[[^\[\]]*@[^\[\]]*\]/g, 'cited').replace(/@(?:tbl|fig)-a/g, 'it'));
     for (const paper of papers) {
-      const zip = await JSZip.loadAsync(await toWord(paper)), xml = await zip.file('word/document.xml')!.async('string');
+      const zip = await JSZip.loadAsync(await toWord(paper)), xml = withMarksFirst(await zip.file('word/document.xml')!.async('string'));
       const start = xml.indexOf('<w:body>') + '<w:body>'.length, end = xml.lastIndexOf('<w:sectPr');
       for (const [edit, blocks] of wordEdits(blocksOf(xml.slice(start, end)))) {
         // Some of the thousands there are, of every kind and place
         if (n++ % 17 !== 0) continue;
         const now = xml.slice(0, start) + blocks.join('') + xml.slice(end);
-        zip.file('word/document.xml', now);
+        let id = 100_000;
+        zip.file('word/document.xml', withTextFirst(now, () => id++));
         const again = await JSZip.loadAsync(await toWord(await back(await zip.generateAsync({ type: 'uint8array' })))), shown = wordsShown(await again.file('word/document.xml')!.async('string'));
         const words = [...wordsShown(now)].filter(([word, times]) => (shown.get(word) ?? 0) < times).map(([word]) => word);
         if (words.length > 0) lost.push({ paper, edit, words });

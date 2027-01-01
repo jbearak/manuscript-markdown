@@ -6,7 +6,7 @@ import { convertDocx } from './converter';
 import { findEmbedPathRanges, findEmbedSheetRanges } from './embed-link-provider';
 import { documentEmbeds, preprocessEmbedsTracked, withEmbedPath, type EmbedResolver } from './embed-preprocess';
 import { scanValues } from './lsp/crossref-language';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 import { createMarkdownItWithPlugin } from './test-helpers';
 
 const documentPath = '/paper/paper.md';

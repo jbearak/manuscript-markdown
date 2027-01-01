@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 
 // WordprocessingML lets a comment's w:commentReference alone mark it at a
 // point, with no w:commentRangeStart or w:commentRangeEnd; import dropped

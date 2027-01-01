@@ -138,7 +138,7 @@ function isLinkText(node: XmlNode, style: string): boolean {
 const linkStyleOf = (nodes: XmlNode[]): string => withoutChanges(nodes).map(styleOf).find(Boolean) ?? '';
 
 /** Whether `name` is a mark of a paragraph or a cell, not of a piece of its text */
-const isOwnMark = (name: string): boolean => /^_Md(?:Layout|Row|Cell)\d/.test(name);
+export const isOwnMark = (name: string): boolean => /^_Md(?:Layout|Row|Cell)\d/.test(name);
 
 /** A paragraph's nodes, with the end of a comment right before a field
  *  before its result, which LibreOffice puts it at the start of where it

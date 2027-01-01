@@ -167,7 +167,7 @@ describe('preprocessEmbeds', () => {
 
   it.each(['xlsx', 'dta'])('keeps line breaks and following rows in a .%s cell in HTML and Word', async ext => {
     const { writeDta } = await import('@jbearak/dta-parser');
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
     const values = ['North & West\n\nSouth', 'East'];
     const wb = XLSX.utils.book_new();
@@ -190,7 +190,7 @@ describe('preprocessEmbeds', () => {
   it.each(['xlsx', 'dta'])('keeps numeric-looking text and multiline labels in a formatted .%s embed', async ext => {
     const { writeDta } = await import('@jbearak/dta-parser');
     const { formatTableNumbers } = await import('./table-number-format');
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['group', 'id', 'value'], ['12\n34', '94501', 3.75]]), 'S');
@@ -383,7 +383,7 @@ describe('preprocessEmbeds', () => {
 
 describe('preprocessEmbeds — tables-only .md embed formats', () => {
   it('keeps the last table and its extra column when a grid separates two pipe tables', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const { renderWithPlugin } = await import('./test-helpers');
     const JSZip = (await import('jszip')).default;
@@ -423,7 +423,7 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
   });
 
   it('uses each embedded file’s link definitions in pipe and grid tables', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const tables = '| Key |\n| --- |\n| [Data][src] |\n\n+-------------+\n| [Data][src] |\n+-------------+';
@@ -519,7 +519,7 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
   });
 
   it.each(['<!-- was </table> -->', '<span title="</table>"></span>'])('keeps a pipe table past %s in a cell', async markup => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
     const embedResolver = makeTestResolver({
       '/doc/table.md': '|Key|Reading|\n|---|---|\n|A|2 ' + markup + ' kg|\n|B|3 kg|',
@@ -544,7 +544,7 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
   });
 
   it('exports both tables and recovers their shared embed directive once', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const embedResolver = makeTestResolver({
@@ -581,7 +581,7 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
   });
 
   it('keeps Markdown images in embedded pipe cells in Word, as in grid cells', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
     const source = '| Chart | Value |\n| --- | --- |\n| ![North](north.png) | **12** |';
     const embedResolver = makeTestResolver({ '/doc/table.md': source });
@@ -595,7 +595,7 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
   });
 
   it('renders ordinary Markdown in embedded grid cells with their line breaks', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const JSZip = (await import('jszip')).default;
     const source = ['+-------------+', '| *Area*      |', '+=============+',
       '| **North**\\  |', '| A &amp; B   |', '| [map](m)    |', '+-------------+', '| ![A](a.png) |', '+-------------+'].join('\n');
@@ -1148,7 +1148,7 @@ describe('the cells a document embeds', () => {
   });
 
   it('counts the body\'s and the notes\' embeds alike in export', async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
     const markdown = copies(4) + '\nNote[^1].\n\n[^1]: Text.\n\n    ' + copies(4).trim().split('\n\n').join('\n\n    ') + '\n';
     const { docx } = await convertMdToDocx(markdown, { embedResolver: resolver, documentPath: '/docs/paper.md' });
     const JSZip = (await import('jszip')).default;
@@ -1323,7 +1323,7 @@ describe('worksheet selectors', () => {
 
 it('keeps indentation, repeated spaces and tabs in embedded data, including after line breaks', async () => {
   const { writeDta } = await import('@jbearak/dta-parser');
-  const { convertMdToDocx } = await import('./md-to-docx');
+  const { convertMdToOlderDocx: convertMdToDocx } = await import('../test/paper');
   const JSZip = (await import('jszip')).default;
   const text = '  East  branch \n South\tA & B ';
   const book = XLSX.utils.book_new();

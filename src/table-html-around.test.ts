@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx, extractTableHtmlAroundMapping } from './converter';
-import { convertMdToDocx, parseMd } from './md-to-docx';
+import { parseMd } from './md-to-docx';
+import { convertMdToOlderDocx as convertMdToDocx } from '../test/paper';
 import { chunkCustomProps, customPropsXml } from './md-to-docx-custom-props';
 
 const CITIES = '<table>\n<tr><th>City</th></tr>\n<tr><td>York</td></tr>\n</table>';
