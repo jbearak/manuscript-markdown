@@ -2588,7 +2588,7 @@ function citationsRule(state: StateCore): void {
   // Each citation's HTML, made when the first is rendered, as citeproc's
   // work is the most of a parse's and a parse for the editor's outline and
   // folding renders none
-  const clusters: CitationCluster[] = [];
+  const clusters: Array<{ cluster: CitationCluster; inLink: boolean }> = [];
   let htmls: string[] | undefined;
   const html = (at: number) => () => {
     if (!htmls) {
@@ -2596,13 +2596,16 @@ function citationsRule(state: StateCore): void {
       // Their popups made with one budget, each key's item once (see
       // MAX_DOCUMENT_POPUP_CHARS)
       const popups = citationPopups();
-      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations, popups)) : [];
+      htmls = citations.readable ? clusters.map(({ cluster, inLink }) => citationHtml(cluster, citations, popups, inLink)) : [];
     }
     return htmls[at];
   };
   const render = (children: Token[] | null, inCaption = false): void => {
     let literal = 0;
+    let links = 0;
     for (const child of children ?? []) {
+      if (child.type === 'link_open' || child.type === 'html_inline' && /^<a(?=[\s>])/i.test(child.content)) links++;
+      else if (child.type === 'link_close' || child.type === 'html_inline' && /^<\/a(?=[\s>])/i.test(child.content)) links = Math.max(0, links - 1);
       if (child.meta?.captionLabel !== undefined) inCaption = true;
       else if (child.type === 'manuscript_figcaption_close') inCaption = false;
       else if (DELETED_OPEN.has(child.type)) literal++;
@@ -2611,7 +2614,7 @@ function citationsRule(state: StateCore): void {
         literal = Math.max(0, literal + child.nesting);
       } else if (literal || child.type === 'image') continue;
       else if (child.type === 'manuscript_citation' && child.meta?.manuscriptCitation) {
-        clusters.push(child.meta.manuscriptCitation);
+        clusters.push({ cluster: child.meta.manuscriptCitation, inLink: links > 0 });
         child.meta = { ...child.meta, manuscriptCitationHtml: html(clusters.length - 1) };
       } else if (child.children) render(child.children, inCaption);
     }
